@@ -1,0 +1,39 @@
+# Build artifacts & generated/lifted game code (copyrighted original binary output)
+build/
+gen/
+
+# Original game assets, executables, saves, logs, and extracted icons
+albion.png
+*.exe
+*.EXE
+*.gog
+*.GOG
+*.bin
+*.BIN
+*.cue
+*.CUE
+*.ico
+*.ICO
+*.xld
+*.XLD
+*.smk
+*.SMK
+SAVE.*
+SAVES/
+ERROR.LOG
+SETUP.INI
+
+# Local TTS virtual environment & downloaded ONNX models
+tts/.venv/
+tts/models/
+
+# Python / OS / Editor cruft
+__pycache__/
+*.py[cod]
+*.o
+*.so
+*.ppm
+*.bmp
+.DS_Store
+*.swp
+*~

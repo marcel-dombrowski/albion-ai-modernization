@@ -1,0 +1,3 @@
+[submodule ".agents/retro-game-modernization"]
+	path = .agents/retro-game-modernization
+	url = https://github.com/marcel-dombrowski/retro-game-modernization.git
