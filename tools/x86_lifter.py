@@ -5,12 +5,27 @@ Performs recursive-descent disassembly seeded by entry point and LE fixups,
 then emits modular C99 translation units + dispatch table + relocated LE image.
 """
 import os
+import re
 import struct
 import sys
 from collections import deque
 from typing import Dict, List, Optional, Set, Tuple
 
 from le_loader import load_le, LEImage
+
+
+# Albion's scanline rasterizers. When a 3D map starts, the game writes the current screen stride
+# into the displacement of every `mov [reg+disp32], r8` and `mov r8, [reg+disp32]` in here, so
+# those displacements have to be read from guest memory when the instruction runs instead of
+# being baked into the C code.
+RASTER_START = 0x2B4F21
+RASTER_END = 0x2BCC54
+
+
+def reads_disp_live(addr: int, insn: bytes) -> bool:
+    """True for the patched kinds of mov in the rasterizers (insn starts with opcode and ModRM)"""
+    return (RASTER_START <= addr < RASTER_END and insn[0] in (0x88, 0x8A)
+            and insn[1] >> 6 == 2 and insn[1] & 7 != 4)
 
 
 class CodeReader:
@@ -437,6 +452,8 @@ def decode_insn(rd: CodeReader, addr: int) -> Optional[DecodedInsn]:
         res = decode_modrm(rd, pos, addr16)
         if not res: return None
         m, ea, pos = res
+        if reads_disp_live(addr, bytes((op, m))):
+            ea = f"c->r[{m & 7}]+mem_r32(c,0x{pos - 4:x}u)"  # patched at runtime, see RASTER_START
         return mk(rm_write_stmt(m, ea, 1, f"get_r8(c,{(m>>3)&7})"), pos)
     if op == 0x89:
         res = decode_modrm(rd, pos, addr16)
@@ -447,6 +464,8 @@ def decode_insn(rd: CodeReader, addr: int) -> Optional[DecodedInsn]:
         res = decode_modrm(rd, pos, addr16)
         if not res: return None
         m, ea, pos = res
+        if reads_disp_live(addr, bytes((op, m))):
+            ea = f"c->r[{m & 7}]+mem_r32(c,0x{pos - 4:x}u)"  # patched at runtime, see RASTER_START
         return mk(f"set_r8(c,{(m>>3)&7},{rm_read_expr(m,ea,1)});", pos)
     if op == 0x8B:
         res = decode_modrm(rd, pos, addr16)
@@ -572,6 +591,13 @@ def decode_insn(rd: CodeReader, addr: int) -> Optional[DecodedInsn]:
         imm = rd.u16(pos) if sz == 2 else rd.u32(pos)
         if imm is None: return None
         return mk(rm_write_stmt(m, ea, sz, f"0x{imm:x}u"), pos + sz)
+    if op == 0xC8:  # ENTER imm16, imm8
+        alloc = rd.u16(pos)
+        level = rd.u8(pos + 2)
+        if alloc is None or level is None: return None
+        if level & 31:
+            return mk(f"c->eip=0x{addr:x}u;x86_interp_step(c);", pos + 3)
+        return mk(f"push32(c,c->r[5]);c->r[5]=c->r[4];c->r[4]-=0x{alloc:x}u;", pos + 3)
     if op == 0xC9:
         return mk("c->r[4]=c->r[5];c->r[5]=pop32(c);", pos)
     if op == 0xCD:
@@ -804,6 +830,16 @@ def decode_insn(rd: CodeReader, addr: int) -> Optional[DecodedInsn]:
     return None
 
 
+def load_hook_addrs() -> Set[int]:
+    """Code addresses the runtime intercepts, taken from the HOOK_* lines of src/albion_addrs.h."""
+    header = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "albion_addrs.h")
+    with open(header) as f:
+        hooks = re.findall(r"^#define HOOK_\w+\s+(0x[0-9A-Fa-f]+)u", f.read(), re.M)
+    if not hooks:
+        raise SystemExit(f"No HOOK_* addresses found in {header}")
+    return {int(h, 16) for h in hooks}
+
+
 def lift_main_exe(exe_path: str, out_dir: str):
     os.makedirs(out_dir, exist_ok=True)
     img = load_le(exe_path)
@@ -834,6 +870,26 @@ def lift_main_exe(exe_path: str, out_dir: str):
                 break
             pc = ins.next_addr
 
+    # The 3D code is full of unrolled loops entered through `jmp [variable]` or `jmp reg`, which
+    # recursive descent cannot follow. Sweep the code after each such jump until it meets decoded code.
+    # Decoding too much is harmless: every instruction is its own entry point, and only
+    # addresses the game really reaches are ever run.
+    def is_computed_jump(addr: int) -> bool:
+        op = rd.read(addr, 2)
+        return op is not None and op[0] == 0xFF and (op[1] == 0x25 or 0xE0 <= op[1] <= 0xE7)
+
+    computed_jumps = deque(sorted(a for a in insns if is_computed_jump(a)))
+    while computed_jumps:
+        pc = insns[computed_jumps.popleft()].next_addr
+        while pc not in insns and rd.is_code_addr(pc):
+            ins = decode_insn(rd, pc)
+            if ins is None:
+                break
+            insns[pc] = ins
+            if is_computed_jump(pc):
+                computed_jumps.append(pc)
+            pc = ins.next_addr
+
     # Mark all branch/seed targets
     for s in visited_seeds:
         if s in insns:
@@ -862,20 +918,9 @@ def lift_main_exe(exe_path: str, out_dir: str):
     for cid in range(1, len(chunks) + 1):
         file_chunks[(cid - 1) % NUM_FILES].append(cid)
 
-    import re
     jmp_re = re.compile(r"@JMP\(0x([0-9a-f]+)\)")
 
-    HOOK_ADDRS = {
-        0x2112DC, 0x286A74,
-        # TTS dialogue & text-window hooks
-        0x27DC07, 0x27DE99, 0x295742,
-        # Miles AIL/32 sound & music hooks
-        0x28C2D4, 0x28D3FE, 0x28D5DC, 0x28D649, 0x28D82D, 0x28D89A,
-        0x28DA0D, 0x28DB11, 0x28DC58, 0x28DCC5, 0x28DD3B, 0x28DDB1,
-        0x28DE27, 0x28DE9D, 0x28E316, 0x28EF3A, 0x28F10C, 0x28F179,
-        0x28F25E, 0x28F2CB, 0x28F3C4, 0x28F431, 0x28F49E, 0x28F50B,
-        0x28F5FA, 0x28F67C, 0x28F6F2, 0x28FDBF, 0x2910B7, 0x2911BF,
-    }
+    hook_addrs = load_hook_addrs()
 
     for fidx, cids in enumerate(file_chunks):
         cpath = os.path.join(out_dir, f"chunk_{fidx:02d}.c")
@@ -897,7 +942,7 @@ def lift_main_exe(exe_path: str, out_dir: str):
 
                     def repl_jmp(m):
                         tgt = int(m.group(1), 16)
-                        if tgt in HOOK_ADDRS:
+                        if tgt in hook_addrs:
                             return f"c->eip=0x{tgt:x}u;return;"
                         if tgt in addr_set:
                             if tgt <= a:
@@ -911,8 +956,8 @@ def lift_main_exe(exe_path: str, out_dir: str):
                     # If this instruction falls through, check if next_addr is NOT immediately next in chunk
                     if ins.falls_through:
                         nxt_in_chunk = addrs[idx_in_chunk + 1] if idx_in_chunk + 1 < len(addrs) else None
-                        if nxt_in_chunk != ins.next_addr:
-                            if ins.next_addr in addr_set:
+                        if nxt_in_chunk != ins.next_addr or ins.next_addr in hook_addrs:
+                            if ins.next_addr in addr_set and ins.next_addr not in hook_addrs:
                                 f.write(f"    goto L_{ins.next_addr:x};\n")
                             else:
                                 f.write(f"    c->eip=0x{ins.next_addr:x}u;return;\n")
