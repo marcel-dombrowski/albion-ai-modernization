@@ -44,6 +44,7 @@ add_executable(albion-linux
     src/vk_renderer.c
     src/albion_3d_scene.c
     src/compare_3d.c
+    src/view3d_pick.c
     src/modern_ui.c
     src/audio_sdl.c
     src/tts_engine.c

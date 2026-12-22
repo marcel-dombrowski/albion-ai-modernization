@@ -27,6 +27,8 @@ bool hud_consume_quicksave(void);
 bool hud_consume_quickload(void);
 /* Returns true if the click was consumed by the Options tab bar or Modern/TTS panel */
 bool hud_handle_click(int gx, int gy, VideoConfig *cfg, SDL_Window *window);
+/* Rows of the MODERN tab, for moving through them with a controller */
+#define MODERN_ROWS 12
 void hud_render(uint32_t *argb, int w, int h, const VideoConfig *cfg, uint32_t now_ms);
 /* Expanded Credits & Copyright screen shown after CREDITS.SMK */
 void hud_render_credits_frame(uint32_t *argb, int w, int h);

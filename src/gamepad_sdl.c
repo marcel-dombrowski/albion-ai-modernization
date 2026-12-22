@@ -166,10 +166,10 @@ void gamepad_handle_event(CPU *c, const SDL_Event *ev, const GamepadHooks *h) {
         /* 1. Docked Modern Options Menu: crisp native D-Pad row snapping & LB/RB tabs */
         if (h->in_modern_menu) {
             if (btn == SDL_CONTROLLER_BUTTON_DPAD_UP) {
-                g_menu_row = (g_menu_row > 0) ? (g_menu_row - 1) : 10;
+                g_menu_row = (g_menu_row > 0) ? (g_menu_row - 1) : (MODERN_ROWS - 1);
                 focus_modern_row(h, g_menu_row);
             } else if (btn == SDL_CONTROLLER_BUTTON_DPAD_DOWN) {
-                g_menu_row = (g_menu_row + 1) % 11;
+                g_menu_row = (g_menu_row + 1) % MODERN_ROWS;
                 focus_modern_row(h, g_menu_row);
             } else if (btn == SDL_CONTROLLER_BUTTON_A) {
                 click_modern_row(h, g_menu_row);
@@ -363,8 +363,8 @@ void gamepad_update(CPU *c, const GamepadHooks *h) {
         release_all_movement(c, h);
         if (fabsf(ly) > 0.5f && now - g_last_nav_ms >= 170u) {
             g_last_nav_ms = now;
-            if (ly < 0.0f) g_menu_row = (g_menu_row > 0) ? (g_menu_row - 1) : 10;
-            else           g_menu_row = (g_menu_row + 1) % 11;
+            if (ly < 0.0f) g_menu_row = (g_menu_row > 0) ? (g_menu_row - 1) : (MODERN_ROWS - 1);
+            else           g_menu_row = (g_menu_row + 1) % MODERN_ROWS;
             focus_modern_row(h, g_menu_row);
         }
         return;

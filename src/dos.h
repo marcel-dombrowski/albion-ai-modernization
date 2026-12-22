@@ -42,6 +42,7 @@ typedef struct VideoConfig {
     int  scale_mode;    /* 0 = aspect-correct, 1 = integer, 2 = stretch */
     int  filter_mode;   /* 0=nearest, 1=linear, 2=sharp, 3=crt-trinitron, 4=crt-pvm, 5=crt-shadow, 6=hd-xbr */
     bool vulkan_3d;     /* Native-resolution Vulkan 3D renderer (true) vs Classic 360x192 software 3D (false) */
+    bool wide_3d;       /* Wide field of view in the native-resolution 3D view (default) vs the original's */
     bool bloom_2d;      /* Subtle atmospheric bloom/glow on 2D maps (default: on) */
     bool minimap_2d;    /* Translucent corner minimap overlay on 2D maps (default: off) */
     bool widescreen;    /* true 16:9 (480x240, 30 tiles wide) vs classic 4:3 (360x240, 23 tiles) */

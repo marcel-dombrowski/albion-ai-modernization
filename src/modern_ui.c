@@ -50,6 +50,7 @@ void config_load(VideoConfig *cfg) {
         else if (strcmp(key, "scale_mode") == 0)  cfg->scale_mode = atoi(val) % 3;
         else if (strcmp(key, "filter_mode") == 0) cfg->filter_mode = atoi(val) % FILTER_COUNT;
         else if (strcmp(key, "vulkan_3d") == 0)   cfg->vulkan_3d = (atoi(val) != 0);
+        else if (strcmp(key, "wide_3d") == 0)     cfg->wide_3d = (atoi(val) != 0);
         else if (strcmp(key, "bloom_2d") == 0)    cfg->bloom_2d = (atoi(val) != 0);
         else if (strcmp(key, "minimap_2d") == 0)  cfg->minimap_2d = (atoi(val) != 0);
         else if (strcmp(key, "widescreen") == 0)  cfg->widescreen = (atoi(val) != 0);
@@ -77,6 +78,7 @@ void config_save(const VideoConfig *cfg) {
     fprintf(fp, "scale_mode=%d\n", cfg->scale_mode);
     fprintf(fp, "filter_mode=%d\n", cfg->filter_mode);
     fprintf(fp, "vulkan_3d=%d\n", cfg->vulkan_3d ? 1 : 0);
+    fprintf(fp, "wide_3d=%d\n", cfg->wide_3d ? 1 : 0);
     fprintf(fp, "bloom_2d=%d\n", cfg->bloom_2d ? 1 : 0);
     fprintf(fp, "minimap_2d=%d\n", cfg->minimap_2d ? 1 : 0);
     fprintf(fp, "widescreen=%d\n", cfg->widescreen ? 1 : 0);
@@ -231,7 +233,7 @@ void hud_set_hover_triggers(uint16_t triggers) {
 static void get_menu_rect(int w, int h, int *x0, int *y0, int *bw, int *bh) {
     (void)h;
     *bw = 280;
-    *bh = 166;
+    *bh = 169; /* Room for MODERN_ROWS rows and the button */
     *x0 = (w - *bw) / 2;
     *y0 = 14;
 }
@@ -306,23 +308,28 @@ bool hud_handle_click(int gx, int gy, VideoConfig *cfg, SDL_Window *window) {
                 config_save(cfg);
                 hud_show_toast(cfg->vulkan_3d ? "3D ENGINE: VULKAN NATIVE HD" : "3D ENGINE: CLASSIC 360X192");
                 return true;
-            case 2: /* 2D Atmospheric Bloom */
+            case 2: /* 3D field of view */
+                cfg->wide_3d = !cfg->wide_3d;
+                config_save(cfg);
+                hud_show_toast(cfg->wide_3d ? "3D VIEW: WIDE" : "3D VIEW: ORIGINAL");
+                return true;
+            case 3: /* 2D Atmospheric Bloom */
                 cfg->bloom_2d = !cfg->bloom_2d;
                 config_save(cfg);
                 hud_show_toast(cfg->bloom_2d ? "2D BLOOM LIGHTING: ON" : "2D BLOOM LIGHTING: OFF");
                 return true;
-            case 3: /* 2D Minimap */
+            case 4: /* 2D Minimap */
                 cfg->minimap_2d = !cfg->minimap_2d;
                 config_save(cfg);
                 hud_show_toast(cfg->minimap_2d ? "2D MINIMAP: ON" : "2D MINIMAP: OFF");
                 return true;
-            case 4: /* Fullscreen */
+            case 5: /* Fullscreen */
                 cfg->fullscreen = !cfg->fullscreen;
                 if (window) SDL_SetWindowFullscreen(window, cfg->fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
                 config_save(cfg);
                 hud_show_toast(cfg->fullscreen ? "FULLSCREEN: ON" : "FULLSCREEN: OFF");
                 return true;
-            case 5: { /* Game Speed */
+            case 6: { /* Game Speed */
                 static const char *spnames[] = {"GAME SPEED: 1.0X", "GAME SPEED: 1.5X", "GAME SPEED: 2.0X"};
                 cfg->game_speed = (cfg->game_speed + 1) % 3;
                 dos_set_speed_mode(cfg->game_speed);
@@ -330,22 +337,22 @@ bool hud_handle_click(int gx, int gy, VideoConfig *cfg, SDL_Window *window) {
                 hud_show_toast(spnames[cfg->game_speed]);
                 return true;
             }
-            case 6: /* 3D Comfort Mode */
+            case 7: /* 3D Comfort Mode */
                 cfg->comfort_3d = !cfg->comfort_3d;
                 config_save(cfg);
                 hud_show_toast(cfg->comfort_3d ? "3D COMFORT MODE: ON" : "3D COMFORT MODE: OFF");
                 return true;
-            case 7: /* 3D Compass */
+            case 8: /* 3D Compass */
                 cfg->compass_3d = !cfg->compass_3d;
                 config_save(cfg);
                 hud_show_toast(cfg->compass_3d ? "3D COMPASS: ON" : "3D COMPASS: OFF");
                 return true;
-            case 8: /* 3D Free Mouselook */
+            case 9: /* 3D Free Mouselook */
                 cfg->mouselook_3d = !cfg->mouselook_3d;
                 SDL_SetRelativeMouseMode(cfg->mouselook_3d ? SDL_TRUE : SDL_FALSE);
                 hud_show_toast(cfg->mouselook_3d ? "3D MOUSELOOK: ON" : "3D MOUSELOOK: OFF");
                 return true;
-            case 9: { /* 3D Mouse Sensitivity */
+            case 10: { /* 3D Mouse Sensitivity */
                 static const char *msnames[] = {
                     "3D MOUSE SENS: 0.5X", "3D MOUSE SENS: 0.75X", "3D MOUSE SENS: 1.0X",
                     "3D MOUSE SENS: 1.5X", "3D MOUSE SENS: 2.0X"
@@ -355,7 +362,7 @@ bool hud_handle_click(int gx, int gy, VideoConfig *cfg, SDL_Window *window) {
                 hud_show_toast(msnames[cfg->mouse_sens]);
                 return true;
             }
-            case 10: { /* Autosave interval */
+            case 11: { /* Autosave interval */
                 if (cfg->autosave_mins == 0)      cfg->autosave_mins = 3;
                 else if (cfg->autosave_mins == 3) cfg->autosave_mins = 5;
                 else if (cfg->autosave_mins == 5) cfg->autosave_mins = 10;
@@ -545,9 +552,10 @@ void hud_render(uint32_t *argb, int w, int h, const VideoConfig *cfg, uint32_t n
             char auto_val[24];
             if (cfg->autosave_mins > 0) snprintf(auto_val, sizeof(auto_val), "EVERY %d MIN", cfg->autosave_mins);
             else                        snprintf(auto_val, sizeof(auto_val), "OFF");
-            const char *labels[11] = {
+            const char *labels[MODERN_ROWS] = {
                 "F2  FILTER",
                 "    3D ENGINE",
+                "    3D VIEW",
                 "    2D BLOOM",
                 "    2D MINIMAP",
                 "F11 FULLSCREEN",
@@ -558,9 +566,10 @@ void hud_render(uint32_t *argb, int w, int h, const VideoConfig *cfg, uint32_t n
                 "    3D MOUSE SENS",
                 "    AUTOSAVE"
             };
-            const char *vals[11] = {
+            const char *vals[MODERN_ROWS] = {
                 fnames[cfg->filter_mode % FILTER_COUNT],
                 cfg->vulkan_3d ? "VULKAN NATIVE HD" : "CLASSIC 360X192",
+                cfg->wide_3d ? "WIDE" : "ORIGINAL",
                 cfg->bloom_2d ? "ON" : "OFF",
                 cfg->minimap_2d ? "ON" : "OFF",
                 cfg->fullscreen ? "ON" : "OFF",
@@ -571,7 +580,7 @@ void hud_render(uint32_t *argb, int w, int h, const VideoConfig *cfg, uint32_t n
                 msvals[cfg->mouse_sens % 5],
                 auto_val
             };
-            for (int i = 0; i < 11; i++) {
+            for (int i = 0; i < MODERN_ROWS; i++) {
                 int ry = y0 + 18 + i * 11;
                 bool hov = (g_hud_mx >= x0 + 6 && g_hud_mx < x0 + bw - 6 &&
                             g_hud_my >= ry && g_hud_my < ry + 10);

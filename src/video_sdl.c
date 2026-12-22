@@ -9,6 +9,7 @@
 #include "modern_ui.h"
 #include "vga.h"
 #include "video_sdl.h"
+#include "view3d_pick.h"
 #include "vk_renderer.h"
 #include <SDL.h>
 #include <math.h>
@@ -470,7 +471,25 @@ const uint32_t *video_compose_2d_view(CPU *c, bool has_window) {
     return g_2d_full_buf;
 }
 
+static View3D make_3d_view(int win_w, int win_h) {
+    return (View3D){
+        .pitch = camera3d_get_pitch(),
+        .aspect = (win_h > 0) ? ((float)win_w / (float)win_h) : (16.0f / 9.0f),
+        .wide = g_vcfg.wide_3d,
+        .filter_linear = (g_vcfg.filter_mode == FILTER_LINEAR || g_vcfg.filter_mode == FILTER_HD_XBR),
+    };
+}
+
+bool video_3d_view(View3D *out) {
+    if (!g_3d_fullscreen_view || !g_vcfg.vulkan_3d) return false;
+    int win_w = 0, win_h = 0;
+    vk_renderer_get_drawable_size(&win_w, &win_h);
+    *out = make_3d_view(win_w, win_h);
+    return true;
+}
+
 void video_present(CPU *c) {
+    if (view3d_pick_active()) return; /* The game's memory holds another view for the moment */
     g_frame_count++;
     if (g_vcfg.max_frames > 0 && g_frame_count >= g_vcfg.max_frames) {
         if (c->running) fprintf(stderr, "[DIAG] Reached max_polls\n");
@@ -537,11 +556,7 @@ void video_present(CPU *c) {
     g_3d_fullscreen_view = (!g_classic_gfx && g_in_3d_explore && g_fb_w == 480 && g_fb_h == 240);
     if (g_3d_fullscreen_view) {
         if (g_vcfg.vulkan_3d) {
-            float aspect = (win_h > 0) ? ((float)win_w / (float)win_h) : (16.0f / 9.0f);
-            View3D view = {
-                .pitch = pitch, .aspect = aspect,
-                .filter_linear = (g_vcfg.filter_mode == FILTER_LINEAR || g_vcfg.filter_mode == FILTER_HD_XBR),
-            };
+            const View3D view = make_3d_view(win_w, win_h);
             VkScene3D scene;
             if (albion_3d_build_scene(c, g_palette, &view, &scene)) {
                 memset(g_3d_hud_buf, 0, sizeof(g_3d_hud_buf));

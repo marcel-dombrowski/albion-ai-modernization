@@ -73,6 +73,7 @@ static void print_usage(const char *prog) {
     printf("  --filter MODE        Filter: sharp (default), crt, crt-flat, crt-shadow, nearest, linear\n");
     printf("  --widescreen         True 16:9 widescreen 480x240 (default: enabled)\n");
     printf("  --4x3                Classic 4:3 360x240 resolution\n");
+    printf("  --3d-view MODE       3D field of view: wide (default), original\n");
     printf("  --comfort-3d         3D motion-sickness comfort mode (default: enabled)\n");
     printf("  --no-comfort-3d      Disable 3D motion-sickness comfort mode\n");
     printf("  --snap-turn          Enable 30-deg discrete 3D snap-turning (or toggle with F7)\n");
@@ -155,6 +156,7 @@ int main(int argc, char **argv) {
         .scale_mode = 0,
         .filter_mode = 3, /* GPU CRT Trinitron shader enabled by default */
         .vulkan_3d = true,
+        .wide_3d = true,
         .bloom_2d = true,
         .minimap_2d = false,
         .widescreen = true,
@@ -208,6 +210,8 @@ int main(int argc, char **argv) {
             vcfg.widescreen = true;
         } else if (strcmp(argv[i], "--4x3") == 0) {
             vcfg.widescreen = false;
+        } else if (strcmp(argv[i], "--3d-view") == 0 && i + 1 < argc) {
+            vcfg.wide_3d = strcmp(argv[++i], "original") != 0;
         } else if (strcmp(argv[i], "--comfort-3d") == 0) {
             vcfg.comfort_3d = true;
         } else if (strcmp(argv[i], "--no-comfort-3d") == 0) {

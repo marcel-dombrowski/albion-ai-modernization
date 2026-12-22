@@ -20,6 +20,7 @@
 #define NEAR_LIMIT     80    /* Nothing closer than this is drawn */
 #define PITCH_SHEAR    94    /* The original's range of looking up and down */
 #define PITCH_MAX      220
+#define WIDE_ZOOM      0.5   /* 48 degrees from top to bottom instead of 25: tan(12.6) / tan(24) */
 #define ANGLE_FULL     16384.0
 
 /* Vertex flags, see shaders/world3d.frag */
@@ -73,7 +74,8 @@ typedef struct {
     bool     pure;
     double   cam_x, cam_y, cam_z;
     double   cos_a, sin_a;
-    double   focal_y;
+    double   focal_y;     /* The original's, also in the wide view */
+    double   near;        /* No object closer than this is drawn */
     double   turn;        /* Extra tilt beyond the original's, radians */
     double   flat_t;      /* 0 = flat objects as in the original, 1 = really flat */
     int      square, wall_h;
@@ -284,7 +286,7 @@ static void add_object(const Build *b, int objnr, double gx, double gz, double w
     P3 at = to_view(b, wx, wy, wz);
     /* The original rounds the depth of the group and the distance from there down, each on its own */
     double group_z = to_view(b, gx, 0.0, gz).z;
-    if (b->turn != 0.0 ? at.z < 1.0 : floor(group_z) + floor(at.z - group_z) < NEAR_LIMIT) return;
+    if (b->turn != 0.0 ? at.z < 1.0 : floor(group_z) + floor(at.z - group_z) < b->near) return;
     int row = shade_row(b, flags, tile_depth(b, wx, wz), 0);
     if (row >= 64) {
         if (h <= b->wall_h + 200) return;
@@ -491,7 +493,7 @@ static void add_tiles(const Build *b, double half_width) {
         double wx = (double)(int32_t)mem_r32(c, npc) * 2.0, wz = (double)(int32_t)mem_r32(c, npc + 4u) * 2.0;
         int x = (int)floor(wx / b->square), z = (int)floor(wz / b->square);
         if (x < tx0 || x > tx1 || z < tz0 || z > tz1) continue;
-        if (b->turn == 0.0 && to_view(b, wx, 0.0, wz).z + 2.0 * b->square < NEAR_LIMIT) continue;
+        if (b->turn == 0.0 && to_view(b, wx, 0.0, wz).z + 2.0 * b->square < b->near) continue;
         int id = mem_r16(c, npc + 10u);
         int64_t sum = (int64_t)floor(wx - b->cam_x) + (int64_t)floor(wz - b->cam_z);
         add_group(b, mem_r16(c, npc + 8u), wx, wz, (uint32_t)((sum << 8) + i) & 0xFFFFu, id == 0xFFFF ? -1 : id - 1);
@@ -508,6 +510,30 @@ static uint8_t colour_above_sky(CPU *c, const AtlasPic *sky, bool pure) {
     for (int i = 0; i < sky->w; i++) count[row[i]]++;
     for (uint32_t i = 1; i < 256; i++) if (count[i] > count[best]) best = i;
     return (uint8_t)best;
+}
+
+void albion_3d_projection(CPU *c, const View3D *view, Projection3D *out) {
+    Projection3D p = { .zoom = view->wide && !view->pure ? WIDE_ZOOM : 1.0 };
+    p.focal_x = (int32_t)mem_r32(c, G_VIEW3D_FOCAL_X);
+    p.focal_y = (int32_t)mem_r32(c, G_VIEW3D_FOCAL_Y);
+    if (mem_r16(c, G_VIEW3D_WIDTH) != VIEW_W || p.focal_x < 100.0 || p.focal_y < 100.0) { p.focal_x = 443.0; p.focal_y = 430.0; }
+    p.shown_x = p.focal_x * p.zoom * (view->pure ? 1.0 : PIXEL_ASPECT);
+    p.shown_y = p.focal_y * p.zoom;
+
+    /* Up to what the original can do, the horizon moves. Beyond that, the view tilts instead. */
+    p.horizon = (int16_t)mem_r16(c, G_CAM3D_HORIZON_Y);
+    int pitch = view->pitch < -PITCH_MAX ? -PITCH_MAX : view->pitch > PITCH_MAX ? PITCH_MAX : view->pitch;
+    if (!view->pure && abs(pitch) > PITCH_SHEAR) {
+        double beyond = (double)(abs(pitch) - PITCH_SHEAR) / (PITCH_MAX - PITCH_SHEAR);
+        double from = atan(PITCH_SHEAR / p.focal_y), to = 85.0 * M_PI / 180.0;
+        double left = fmax(0.0, 1.0 - 3.0 * beyond) * PITCH_SHEAR;
+        double sign = pitch < 0 ? -1.0 : 1.0;
+        p.horizon = sign * left;
+        p.turn = sign * (from + beyond * (to - from) - atan(left / p.focal_y));
+        p.flat_t = fmin(1.0, fabs(p.turn) / 0.35);
+    }
+    p.horizon *= p.zoom;
+    *out = p;
 }
 
 bool albion_3d_build_scene(CPU *c, const uint32_t *palette, const View3D *view, VkScene3D *out_scene) {
@@ -545,22 +571,13 @@ bool albion_3d_build_scene(CPU *c, const uint32_t *palette, const View3D *view, 
     b.cos_a = cos(angle * 2.0 * M_PI / ANGLE_FULL);
     b.sin_a = sin(angle * 2.0 * M_PI / ANGLE_FULL);
 
-    double focal_x = (int32_t)mem_r32(c, G_VIEW3D_FOCAL_X);
-    b.focal_y = (int32_t)mem_r32(c, G_VIEW3D_FOCAL_Y);
-    if (mem_r16(c, G_VIEW3D_WIDTH) != VIEW_W || focal_x < 100.0 || b.focal_y < 100.0) { focal_x = 443.0; b.focal_y = 430.0; }
-
-    /* Up to what the original can do, the horizon moves. Beyond that, the view tilts instead. */
-    double horizon = (int16_t)mem_r16(c, G_CAM3D_HORIZON_Y);
-    int pitch = view->pitch < -PITCH_MAX ? -PITCH_MAX : view->pitch > PITCH_MAX ? PITCH_MAX : view->pitch;
-    if (!view->pure && abs(pitch) > PITCH_SHEAR) {
-        double beyond = (double)(abs(pitch) - PITCH_SHEAR) / (PITCH_MAX - PITCH_SHEAR);
-        double from = atan(PITCH_SHEAR / b.focal_y), to = 85.0 * M_PI / 180.0;
-        double left = fmax(0.0, 1.0 - 3.0 * beyond) * PITCH_SHEAR;
-        double sign = pitch < 0 ? -1.0 : 1.0;
-        horizon = sign * left;
-        b.turn = sign * (from + beyond * (to - from) - atan(left / b.focal_y));
-        b.flat_t = fmin(1.0, fabs(b.turn) / 0.35);
-    }
+    Projection3D proj;
+    albion_3d_projection(c, view, &proj);
+    b.focal_y = proj.focal_y;
+    b.turn = proj.turn;
+    b.flat_t = proj.flat_t;
+    /* The original drops an object when it fills the view. More of it fits into a wide view. */
+    b.near = NEAR_LIMIT * proj.zoom;
 
     if (!g_atlas) {
         g_atlas = calloc(VK3D_ATLAS_W, VK3D_ATLAS_H);
@@ -578,7 +595,6 @@ bool albion_3d_build_scene(CPU *c, const uint32_t *palette, const View3D *view, 
     int sky_repeats = mem_r16(c, G_SKY_REPEATS);
     int sky_w = mem_r16(c, G_SKY_WIDTH), sky_h = mem_r16(c, G_SKY_HEIGHT);
     double aspect = view->pure ? (double)VIEW_W / VIEW_H : view->aspect;
-    double fx = view->pure ? focal_x : focal_x * PIXEL_ASPECT;
     const AtlasPic *sky = NULL;
 
     for (int attempt = 0; attempt < 2; attempt++) {
@@ -590,7 +606,7 @@ bool albion_3d_build_scene(CPU *c, const uint32_t *palette, const View3D *view, 
         static const P3 screen[4] = { {-1, -1, 0}, {1, -1, 0}, {1, 1, 0}, {-1, 1, 0} };
         static const float no_uv[4][2] = { {0} };
         fill_quad(v, screen, no_uv, NULL, VF_SKY);
-        add_tiles(&b, VIEW_H / 2.0 * aspect * 1.25 / fx);
+        add_tiles(&b, VIEW_H / 2.0 * aspect * 1.25 / proj.shown_x);
         if (!g_atlas_full) break;
         /* Pictures of an earlier state of the map fill the atlas: start over with those in view */
         atlas_reset();
@@ -611,10 +627,10 @@ bool albion_3d_build_scene(CPU *c, const uint32_t *palette, const View3D *view, 
     /* The heading is at the left edge of the original's view of the sky, not in its middle. Its columns
        start a bit late, too (only matters when comparing pixels). */
     double sky_per_rad = sky_repeats * sky_w / (2.0 * M_PI);
-    double sky_u = (atan(VIEW_W / 2.0 / focal_x) - (view->pure ? 1.4 / focal_x : 0.0) - angle * 2.0 * M_PI / ANGLE_FULL) * sky_per_rad;
+    double sky_u = (atan(VIEW_W / 2.0 / proj.focal_x) - (view->pure ? 1.4 / proj.focal_x : 0.0) - angle * 2.0 * M_PI / ANGLE_FULL) * sky_per_rad;
 
     const float push[5][4] = {
-        { (float)(2.0 * fx / (VIEW_H * aspect)), (float)(2.0 * b.focal_y / VIEW_H), (float)(2.0 * horizon / VIEW_H),
+        { (float)(2.0 * proj.shown_x / (VIEW_H * aspect)), (float)(2.0 * proj.shown_y / VIEW_H), (float)(2.0 * proj.horizon / VIEW_H),
           view->pure ? (float)NEAR_LIMIT : 8.0f },
         { (float)cos(b.turn), (float)sin(b.turn), view->filter_linear ? 1.0f : 0.0f, view->pure ? 1.0f : 0.0f },
         { sky ? (float)fmod(sky_u, sky_w) : 0.0f, (float)sky_per_rad, (float)(int16_t)mem_r16(c, G_SKY_RISE), (float)b.focal_y },

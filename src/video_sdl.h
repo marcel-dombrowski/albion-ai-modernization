@@ -1,6 +1,7 @@
 #ifndef ALBION_VIDEO_SDL_H
 #define ALBION_VIDEO_SDL_H
 
+#include "albion_3d_scene.h"
 #include "cpu.h"
 #include <SDL.h>
 
@@ -14,6 +15,9 @@ void video_present_if_due(CPU *c);
 /* Map a window position to the game's screen, taking the active view into account.
    *gx and *gy keep their values if nothing is on screen yet. */
 void video_window_to_game(int mx, int my, int *gx, int *gy);
+
+/* The view that our own 3D renderer shows. False if it shows none. */
+bool video_3d_view(View3D *out);
 
 /* Whether the last mapped position was on a floating portrait of the 2D view */
 bool video_mouse_on_portrait(void);

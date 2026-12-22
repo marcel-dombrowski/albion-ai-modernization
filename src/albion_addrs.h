@@ -102,6 +102,13 @@
 #define G_MAP3D_TILES_PTR             0x0034A4B8u  /* 3 bytes per tile: wall or object group, floor, ceiling */
 #define G_VIEW3D_FOCAL_X              0x00340004u  /* i32 pixels per unit of sideways slope */
 #define G_VIEW3D_FOCAL_Y              0x00340008u  /* i32 pixels per unit of upward slope */
+#define G_VIEW3D_NEAR                 0x00340000u  /* i32 nothing closer than this is drawn */
+#define G_VIEW3D_CLICK                0x00340010u  /* u32 clicked place for the next drawing to look up, or 0: u8 marker
+                                                      colour, u16 x at +2, u16 y at +4; from +6: what was found there */
+#define G_VIEW3D_CHANGED              0x00340014u  /* u8, 1 = work out again what depends on focal length and horizon */
+#define G_VIEW3D_HALF_WIDTH           0x0033FFE0u  /* i32 tiles to each side at the view distance */
+#define G_VIEW3D_MAP_W                0x0033FFE8u  /* i32 size of the map in tiles */
+#define G_VIEW3D_MAP_H                0x0033FFECu
 #define G_NPC_STATE                   0x00359C71u  /* u8, 0x80 bytes apart: 0x14 = the NPC's picture is animated */
 #define G_VIEW3D_BUFFER               0x0033FFB0u  /* u32 the pixels of the 3D view, 8 bit */
 #define G_VIEW3D_STRIDE               0x00396D04u  /* u32 bytes per row there */

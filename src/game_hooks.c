@@ -12,6 +12,7 @@
 #include "modern_ui.h"
 #include "tts_engine.h"
 #include "video_sdl.h"
+#include "view3d_pick.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <string.h>
@@ -329,7 +330,8 @@ bool hooks_on_ip(CPU *c) {
         case HOOK_OPTIONS_CLOSE: hud_set_classic_options_open(false); break;
         case HOOK_DO_POPUP_MENU: clamp_popup_menu(c); break;
         case HOOK_MAIN_LOOP:     return on_main_loop(c);
-        case HOOK_VIEW3D_DRAWN:  return compare_3d_on_ip(c);
+        case HOOK_VIEW3D_DRAW:   view3d_pick_begin(c); return false;
+        case HOOK_VIEW3D_DRAWN:  return view3d_pick_end(c) || compare_3d_on_ip(c);
         case HOOK_DUPLICATE_SYSTEM_TEXT: return on_duplicate_system_text(c);
         default: break;
     }
