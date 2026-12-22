@@ -86,3 +86,31 @@ Jump straight into a 3D city (Jirinaar, Map 110) to test the Vulkan 3D renderer 
 | `F12` | Open Modern Options / TTS Voices Overlay |
 | `PrintScreen` / `Ctrl+P` | Save Screenshot to `~/Pictures/Albion/` |
 | `Alt+F4` / `Ctrl+Q` | Clean Exit |
+
+---
+
+## Development
+
+After changing anything in `tools/` or adding a `HOOK_*` address, run `./install.sh` again so that `gen/` is regenerated.
+
+| Files | Contents |
+|---|---|
+| `tools/le_loader.py`, `tools/x86_lifter.py` | Recompiler: reads `MAIN.EXE` and writes C code to `gen/` |
+| `src/main.c` | Command line, start-up, and restart after videos |
+| `src/cpu.*`, `src/dos.*`, `src/iso9660.*` | CPU helpers and interpreter, DOS services, CD image |
+| `src/vga.*` | Video memory, palette, and VGA/VESA registers as the game sees them |
+| `src/albion_addrs.h` | Names for the game's variables, functions, and hook addresses |
+| `src/game_hooks.*` | Changes to the game's behaviour at fixed code addresses (saves, cursors, options, widescreen, original bugs) |
+| `src/game_state.*` | What the game is doing right now, and the 3D camera |
+| `src/input_sdl.*`, `src/gamepad_sdl.*` | Keyboard, mouse, hotkeys, and controller |
+| `src/video_sdl.*`, `src/vk_renderer.*`, `src/albion_3d_scene.*` | Window, presentation, and Vulkan rendering |
+| `src/modern_ui.*` | HUD, options, and overlays |
+| `src/audio_sdl.*`, `src/tts_engine.*` | Sound, music, and speech |
+
+### Boot test
+
+```bash
+python3 tests/boot_test.py /path/to/Albion
+```
+
+This starts the built game without a window on temporary copies of your game folder. It checks the main menu, a 2D map, a 3D map, the restart after videos, and that the game did not patch any code the recompiler doesn't know about. It does not test Vulkan output, sound, or controllers.

@@ -56,12 +56,13 @@ done
 if ! pkg-config --exists sdl2 2>/dev/null; then
     missing+=("sdl2-dev / SDL2")
 fi
-if ! pkg-config --exists gl 2>/dev/null; then
-    missing+=("OpenGL-dev / libgl")
+if ! pkg-config --exists vulkan 2>/dev/null; then
+    missing+=("Vulkan headers and loader")
 fi
+command -v glslc >/dev/null 2>&1 || missing+=("glslc (shaderc)")
 if [[ ${#missing[@]} -gt 0 ]]; then
     echo "Error: Missing required build dependencies: ${missing[*]}" >&2
-    echo "Install them via your distro's package manager (e.g. cmake, ninja/make, gcc, python3, sdl2, mesa/libgl) and re-run." >&2
+    echo "Install them via your distro's package manager (e.g. cmake, ninja/make, gcc, pkg-config, python3, sdl2, vulkan headers and loader, shaderc) and re-run." >&2
     exit 1
 fi
 
@@ -110,6 +111,12 @@ else
 fi
 
 echo "Found Albion executable: $MAIN_EXE"
+# The hooks and names in src/ use fixed addresses, so only this exact version works
+SUPPORTED_SHA256="476227b0391cf3452166b7a1d52b012ccf6c86bc9e46886dafbed343e9140710"
+if [[ "$(sha256sum "$MAIN_EXE" | cut -d' ' -f1)" != "$SUPPORTED_SHA256" ]]; then
+    echo "Warning: this is not the MAIN.EXE this port was made for (v1.38, GOG release)." >&2
+    echo "         The game will probably crash or misbehave." >&2
+fi
 echo
 
 # 3. Lift MAIN.EXE -> gen/
