@@ -1,0 +1,319 @@
+/*
+ * Hooks into the running game: everything the port does when Albion reaches a known address.
+ * The addresses live in albion_addrs.h.
+ */
+#include "albion_addrs.h"
+#include "audio_sdl.h"
+#include "custom_cursors.h"
+#include "dos.h"
+#include "game_hooks.h"
+#include "modern_ui.h"
+#include "tts_engine.h"
+#include <SDL.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#define QUICKSAVE_SLOT 99u
+#define AUTOSAVE_SLOT  98u
+
+/* Unused guest memory for strings passed to the game */
+#define GUEST_SCRATCH_STR 0x003D8000u
+
+/* Event trigger bits, as returned by Get_event_triggers */
+#define TRIGGER_LOOK 0x02u
+#define TRIGGER_GRAB 0x04u
+#define TRIGGER_TALK 0x08u
+#define TRIGGER_ITEM 0x10u
+#define TRIGGER_ANY  0x1Eu
+
+/* The hover query calls two game functions, so it runs over several main loop passes */
+typedef enum HoverStage {
+    HOVER_IDLE,
+    HOVER_WAIT_NPC,     /* Search_2D_NPC was called, its result is in EAX */
+    HOVER_WAIT_TRIGGERS /* Get_event_triggers was called, its result is in EAX */
+} HoverStage;
+
+static GameHooksConfig g_cfg;
+static bool            g_start_map_done;
+
+static struct {
+    bool     armed;
+    uint32_t last_ms;
+} g_autosave;
+
+static struct {
+    HoverStage stage;
+    uint16_t   x, y;
+    uint16_t   last_x, last_y;
+    uint32_t   last_ms;
+    uint32_t   original; /* the game's own cursor graphic */
+    uint32_t   active;   /* custom cursor now shown, 0 = the game's own */
+    uint32_t   desired;
+} g_hover;
+
+/* Make the game call one of its own functions and come back to the top of its main loop */
+static void call_from_main_loop(CPU *c, uint32_t fn) {
+    push32(c, HOOK_MAIN_LOOP);
+    c->eip = fn;
+}
+
+static void return_from_guest_fn(CPU *c) {
+    c->eip = pop32(c);
+}
+
+void hooks_init(CPU *c, const GameHooksConfig *cfg) {
+    g_cfg = *cfg;
+    g_start_map_done = false;
+    memset(&g_autosave, 0, sizeof(g_autosave));
+    memset(&g_hover, 0, sizeof(g_hover));
+    g_hover.last_x = g_hover.last_y = 0xFFFFu;
+    hud_set_classic_options_open(false);
+
+    /* True 16:9 widescreen (480x240 at 8:9 CRT PAR = exact 16:9, zero stretch): patch VESA mode 0x100 */
+    if (g_cfg.widescreen) {
+        mem_w16(c, G_VESA_MODE100_WIDTH, 480u);
+        mem_w16(c, G_VESA_MODE100_HEIGHT, 240u);
+    }
+
+    /* Populate native 16x16 Albion-style GTO mouse cursors (Talk, Grab, Look, Item) in guest RAM */
+    init_custom_gto_cursors(c);
+}
+
+/* ---- --3d-test / --map N: skip the title screen and opening cutscene ---- */
+
+static bool on_start_map(CPU *c, uint32_t ip) {
+    if (g_cfg.start_map == 0 || g_start_map_done) return false;
+    if (ip == HOOK_MAIN_MENU) {
+        return_from_guest_fn(c);
+        return true;
+    }
+    if (ip == HOOK_GAME_START) {
+        g_start_map_done = true;
+        mem_w16(c, G_LOAD_GAME_NR, 99u); /* skips the Toronto intro cutscene at 0x210D8C */
+        mem_w16(c, G_MAP_NR, g_cfg.start_map);
+        mem_w16(c, G_PARTY_X, g_cfg.start_x);
+        mem_w16(c, G_PARTY_Y, g_cfg.start_y);
+        fprintf(stderr, "[BOOT] Direct launch into Map %u (%u, %u)\n",
+                g_cfg.start_map, g_cfg.start_x, g_cfg.start_y);
+    }
+    return false;
+}
+
+/* ---- Quicksave (F5), quickload (F9 / Shift+F5) and periodic autosave ---- */
+
+static void call_save_game(CPU *c, uint16_t slot, const char *name) {
+    memcpy(c->mem + GUEST_SCRATCH_STR, name, strlen(name) + 1);
+    c->r[REG_EAX] = slot;
+    c->r[REG_EDX] = GUEST_SCRATCH_STR;
+    call_from_main_loop(c, FN_SAVE_GAME_STATE);
+    fprintf(stderr, "[SAVE] %s -> SAVES/SAVE.%03u\n", name, slot);
+}
+
+static bool save_exists(uint16_t slot) {
+    char path[600];
+    snprintf(path, sizeof(path), "%s/SAVES/SAVE.%03u", g_cfg.data_dir, slot);
+    return access(path, R_OK) == 0;
+}
+
+static void request_quickload(CPU *c) {
+    uint16_t slot = 0;
+    if (save_exists(QUICKSAVE_SLOT)) slot = QUICKSAVE_SLOT;
+    else if (save_exists(AUTOSAVE_SLOT)) slot = AUTOSAVE_SLOT;
+    if (slot == 0) {
+        hud_show_toast("NO QUICKSAVE YET (PRESS F5 TO SAVE)");
+        return;
+    }
+    mem_w16(c, G_RESTART_GAME_FLAG, 1u);
+    mem_w16(c, G_LOAD_GAME_NR, slot);
+    hud_show_toast(slot == QUICKSAVE_SLOT ? "QUICKLOADING (SLOT 99)..." : "LOADING AUTOSAVE (SLOT 98)...");
+    fprintf(stderr, "[LOAD] Quickload -> SAVES/SAVE.%03u\n", slot);
+}
+
+static bool on_save_and_load(CPU *c, uint32_t now_ms) {
+    if (!g_autosave.armed) {
+        g_autosave.armed = true;
+        g_autosave.last_ms = now_ms;
+    }
+    if (hud_consume_quicksave()) {
+        g_autosave.last_ms = now_ms;
+        call_save_game(c, QUICKSAVE_SLOT, "Quicksave");
+        hud_show_toast("QUICKSAVE SAVED (SLOT 99)");
+        return true;
+    }
+    if (hud_consume_quickload()) {
+        request_quickload(c);
+    }
+    int mins = video_config()->autosave_mins;
+    if (mins > 0 && (now_ms - g_autosave.last_ms) >= (uint32_t)mins * 60000u) {
+        g_autosave.last_ms = now_ms;
+        call_save_game(c, AUTOSAVE_SLOT, "Autosave");
+        hud_show_toast("AUTOSAVE SAVED (SLOT 98)");
+        return true;
+    }
+    return false;
+}
+
+/* ---- Context-sensitive cursors: ask the game what is under the mouse on 2D maps ---- */
+
+static uint32_t cursor_for_triggers(uint16_t triggers) {
+    if (triggers & TRIGGER_TALK) return GTO_CURSOR_TALK;
+    if (triggers & TRIGGER_GRAB) return GTO_CURSOR_GRAB;
+    if (triggers & TRIGGER_ITEM) return GTO_CURSOR_ITEM;
+    if (triggers & TRIGGER_LOOK) return GTO_CURSOR_LOOK;
+    return 0u;
+}
+
+static uint16_t hud_trigger_for_cursor(uint32_t cursor) {
+    switch (cursor) {
+        case GTO_CURSOR_TALK: return 1;
+        case GTO_CURSOR_GRAB: return 2;
+        case GTO_CURSOR_LOOK: return 3;
+        case GTO_CURSOR_ITEM: return 4;
+        default:              return 0;
+    }
+}
+
+static uint16_t npc_triggers(CPU *c, uint16_t npc) {
+    uint32_t off = (uint32_t)npc << 7;
+    if (mem_r16(c, G_VNPC_EVENT + off) != 0xFFFFu) return mem_r16(c, G_VNPC_TRIGGERS + off);
+    return (mem_r8(c, G_VNPC_TYPE + off) <= 1u) ? TRIGGER_TALK : 0u;
+}
+
+static void show_cursor(CPU *c, uint32_t gto) {
+    c->r[REG_EAX] = gto;
+    call_from_main_loop(c, FN_SHOW_MOUSE_PTR);
+}
+
+/* Start a query if the mouse moved to another tile, or the last answer is getting old */
+static bool start_hover_query(CPU *c, uint32_t now_ms) {
+    if (g_cfg.headless) return false;
+    int gx = -1, gy = -1;
+    hud_get_mouse_pos(&gx, &gy);
+    if (mem_r16(c, G_IS_3D_MAP) != 0 || gx < 0 || gy < 0 || gy >= 192 || hud_is_menu_open()) {
+        g_hover.desired = 0u;
+        g_hover.last_x = g_hover.last_y = 0xFFFFu;
+        return false;
+    }
+    int fine_x = (int)(mem_r32(c, G_SCROLL_X) & 15u);
+    int fine_y = (int)(mem_r32(c, G_SCROLL_Y) & 15u);
+    uint16_t x = (uint16_t)(((gx + fine_x) >> 4) + mem_r16(c, G_MAP_WINDOW_X) + 1);
+    uint16_t y = (uint16_t)(((gy + fine_y) >> 4) + mem_r16(c, G_MAP_WINDOW_Y) + 1);
+    if (x == g_hover.last_x && y == g_hover.last_y && (now_ms - g_hover.last_ms) <= 250u) return false;
+
+    g_hover.last_x = g_hover.x = x;
+    g_hover.last_y = g_hover.y = y;
+    g_hover.last_ms = now_ms;
+    g_hover.stage = HOVER_WAIT_NPC;
+    c->r[REG_EAX] = x;
+    c->r[REG_EDX] = y;
+    call_from_main_loop(c, FN_SEARCH_2D_NPC);
+    return true;
+}
+
+static bool on_hover(CPU *c, uint32_t now_ms) {
+    if (g_hover.stage == HOVER_WAIT_NPC) {
+        uint16_t npc = (uint16_t)(c->r[REG_EAX] & 0xFFFFu);
+        uint16_t triggers = (npc < 96u) ? npc_triggers(c, npc) : 0u;
+        if (triggers == 0) {
+            /* No NPC with something to do here, so ask about the map tile itself */
+            g_hover.stage = HOVER_WAIT_TRIGGERS;
+            c->r[REG_EAX] = g_hover.x;
+            c->r[REG_EDX] = g_hover.y;
+            c->r[REG_EBX] = 0xFFFFu;
+            call_from_main_loop(c, FN_GET_EVENT_TRIGGERS);
+            return true;
+        }
+        g_hover.desired = cursor_for_triggers(triggers);
+        g_hover.stage = HOVER_IDLE;
+    } else if (g_hover.stage == HOVER_WAIT_TRIGGERS) {
+        g_hover.desired = cursor_for_triggers((uint16_t)(c->r[REG_EAX] & TRIGGER_ANY));
+        g_hover.stage = HOVER_IDLE;
+    } else if (start_hover_query(c, now_ms)) {
+        return true;
+    }
+
+    if (g_hover.desired == g_hover.active) return false;
+    uint32_t current = mem_r32(c, G_MOUSE_PTR_GTO);
+    if (current != 0 && !is_custom_cursor_addr(current)) g_hover.original = current;
+    g_hover.active = g_hover.desired;
+    hud_set_hover_triggers(hud_trigger_for_cursor(g_hover.desired));
+    uint32_t target = g_hover.desired ? g_hover.desired : g_hover.original;
+    if (target == 0) return false;
+    show_cursor(c, target);
+    return true;
+}
+
+/* A dialog or other module opened: give the game its own cursor back */
+static bool restore_original_cursor(CPU *c) {
+    if (g_hover.active == 0 || g_hover.original == 0) return false;
+    g_hover.active = 0;
+    g_hover.desired = 0;
+    hud_set_hover_triggers(0);
+    show_cursor(c, g_hover.original);
+    return true;
+}
+
+static bool on_main_loop(CPU *c) {
+    if (mem_r16(c, G_MODULE_STACK_INDEX) != 0u) return restore_original_cursor(c);
+    uint32_t now_ms = SDL_GetTicks();
+    return on_save_and_load(c, now_ms) || on_hover(c, now_ms);
+}
+
+/* ---- Widescreen layout ---- */
+
+static bool on_widescreen(CPU *c, uint32_t ip) {
+    if (!g_cfg.widescreen) return false;
+    if (ip == HOOK_INIT_SCREEN_LAYOUT) {
+        /* 480x240 = 30 tiles wide at the original 8:9 CRT pixel aspect */
+        mem_w16(c, G_SCREEN_WIDTH, 480u);
+        mem_w16(c, G_SCREEN_HEIGHT, 240u);
+        mem_w16(c, G_PANEL_Y, 192u);
+        mem_w16(c, G_FORBIDDEN_X, 241u);
+        mem_w16(c, G_FORBIDDEN_Y, 195u);
+        return_from_guest_fn(c);
+        return true;
+    }
+    if (ip == HOOK_OPEN_SCREEN) {
+        c->r[REG_EDX] &= ~0x00010008u;
+    }
+    return false;
+}
+
+/* Keep 2D pop-up menus (Do_PUM) completely inside the 480x192 borderless viewport */
+static void clamp_popup_menu(CPU *c) {
+    if (!video_is_modern_2d_active() || mem_r16(c, G_IS_3D_MAP) != 0u) return;
+    if ((int16_t)(c->r[REG_EDX] & 0xFFFFu) > 100) c->r[REG_EDX] = 100u;
+}
+
+/* The English text file of v1.38 defines text 758 twice: "him", and an empty leftover at the end.
+   The game keeps the first one, but also records an error. On exit that error replaces the exit
+   code which asks for the intro or credits video. */
+static bool on_duplicate_system_text(CPU *c) {
+    if (mem_r16(c, c->r[REG_EBP] - 0x0Cu) != 758u) return false;
+    c->eip = 0x00243EBCu; /* go on with the next text */
+    return true;
+}
+
+bool hooks_on_ip(CPU *c) {
+    uint32_t ip = c->eip;
+
+    if (ip >= HOOK_AIL_SET_PREFERENCE && ip <= HOOK_AIL_DESTROY_WAVE_SYNTHESIZER &&
+        audio_try_ail_hook(c, ip)) {
+        return true;
+    }
+    tts_on_ip(c, ip);
+
+    if (on_start_map(c, ip)) return true;
+    if (on_widescreen(c, ip)) return true;
+
+    switch (ip) {
+        case HOOK_OPTIONS_OPEN:  hud_set_classic_options_open(true); break;
+        case HOOK_OPTIONS_CLOSE: hud_set_classic_options_open(false); break;
+        case HOOK_DO_POPUP_MENU: clamp_popup_menu(c); break;
+        case HOOK_MAIN_LOOP:     return on_main_loop(c);
+        case HOOK_DUPLICATE_SYSTEM_TEXT: return on_duplicate_system_text(c);
+        default: break;
+    }
+    return false;
+}

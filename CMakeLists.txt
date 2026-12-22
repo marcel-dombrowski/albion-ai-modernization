@@ -34,6 +34,10 @@ add_executable(albion-linux
     src/cpu.c
     src/dos.c
     src/iso9660.c
+    src/game_hooks.c
+    src/game_state.c
+    src/vga.c
+    src/input_sdl.c
     src/video_sdl.c
     src/gamepad_sdl.c
     src/vk_renderer.c

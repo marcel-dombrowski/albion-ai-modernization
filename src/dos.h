@@ -41,7 +41,6 @@ typedef struct VideoConfig {
     bool fullscreen;
     int  scale_mode;    /* 0 = aspect-correct, 1 = integer, 2 = stretch */
     int  filter_mode;   /* 0=nearest, 1=linear, 2=sharp, 3=crt-trinitron, 4=crt-pvm, 5=crt-shadow, 6=hd-xbr */
-    int  internal_3d_scale; /* 1 = original, 2 = 2x hi-res hint */
     bool vulkan_3d;     /* Native-resolution Vulkan 3D renderer (true) vs Classic 360x192 software 3D (false) */
     bool bloom_2d;      /* Subtle atmospheric bloom/glow on 2D maps (default: on) */
     bool minimap_2d;    /* Translucent corner minimap overlay on 2D maps (default: off) */
@@ -62,6 +61,7 @@ typedef struct VideoConfig {
 } VideoConfig;
 
 bool video_init(const VideoConfig *cfg);
+VideoConfig *video_config(void); /* the live settings, including changes made in the options menu */
 void video_shutdown(void);
 void video_show_credits_screen(const VideoConfig *cfg);
 void video_present(CPU *c);
@@ -74,8 +74,5 @@ bool video_is_modern_2d_active(void);
 /* Keyboard & Mouse */
 void kbd_int16(CPU *c, uint32_t *eax, uint32_t *eflags);
 void mouse_int33(CPU *c, uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint32_t *edx);
-void kbd_push_key(uint8_t scancode, uint8_t ascii);
-void mouse_set_state(int x, int y, uint16_t buttons);
-void mouse_get_screen_dims(int *w, int *h);
 
 #endif /* ALBION_DOS_H */

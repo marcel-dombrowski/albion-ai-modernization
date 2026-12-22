@@ -1,3 +1,4 @@
+#include "albion_addrs.h"
 #include "audio_sdl.h"
 #include <SDL.h>
 #include <math.h>
@@ -472,17 +473,17 @@ static inline uint32_t arg_u32(CPU *c, int idx) {
 
 bool audio_try_ail_hook(CPU *c, uint32_t ip) {
     switch (ip) {
-        case 0x0028C2D4u: /* AIL_set_preference */
-        case 0x0028E316u: /* AIL_startup / shutdown */
-        case 0x0028FDBFu: /* AIL_set_GTL_filename_prefix */
-        case 0x0028F10Cu: /* AIL_uninstall_MDI_driver */
-        case 0x0028D5DCu: /* AIL_uninstall_DIG_driver */
-        case 0x002911BFu: /* AIL_destroy_wave_synthesizer */
+        case HOOK_AIL_SET_PREFERENCE:
+        case HOOK_AIL_STARTUP: /* AIL_startup / shutdown */
+        case HOOK_AIL_SET_GTL_FILENAME_PREFIX:
+        case HOOK_AIL_UNINSTALL_MDI_DRIVER:
+        case HOOK_AIL_UNINSTALL_DIG_DRIVER:
+        case HOOK_AIL_DESTROY_WAVE_SYNTHESIZER:
             c->r[REG_EAX] = 0;
             c->eip = pop32(c);
             return true;
 
-        case 0x0028EF3Au: { /* AIL_install_MDI_INI(HMDIDRIVER *mdi) -> 0=ok */
+        case HOOK_AIL_INSTALL_MDI_INI: { /* AIL_install_MDI_INI(HMDIDRIVER *mdi) -> 0=ok */
             uint32_t out_ptr = arg_u32(c, 0);
             if (out_ptr) mem_w32(c, out_ptr, 0x00010001u);
             fprintf(stderr, "[AUDIO] AIL_install_MDI_INI -> OK\n");
@@ -490,7 +491,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028D3FEu: { /* AIL_install_DIG_INI(HDIGDRIVER *dig) -> 0=ok */
+        case HOOK_AIL_INSTALL_DIG_INI: { /* AIL_install_DIG_INI(HDIGDRIVER *dig) -> 0=ok */
             uint32_t out_ptr = arg_u32(c, 0);
             if (out_ptr) mem_w32(c, out_ptr, 0x00020001u);
             fprintf(stderr, "[AUDIO] AIL_install_DIG_INI -> OK\n");
@@ -498,13 +499,13 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x002910B7u: /* AIL_create_wave_synthesizer -> non-zero handle */
+        case HOOK_AIL_CREATE_WAVE_SYNTHESIZER: /* AIL_create_wave_synthesizer -> non-zero handle */
             c->r[REG_EAX] = 0x00030001u;
             c->eip = pop32(c);
             return true;
 
         /* ---- MIDI Sequence API ---- */
-        case 0x0028F179u: { /* AIL_allocate_sequence_handle */
+        case HOOK_AIL_ALLOCATE_SEQUENCE_HANDLE: {
             uint32_t h = 0;
             lock_audio();
             for (int i = 0; i < MAX_MIDI_SEQS; i++) {
@@ -522,7 +523,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028F25Eu: { /* AIL_release_sequence_handle(seq) */
+        case HOOK_AIL_RELEASE_SEQUENCE_HANDLE: { /* AIL_release_sequence_handle(seq) */
             int id = (int)arg_u32(c, 0) - 1;
             if (id >= 0 && id < MAX_MIDI_SEQS) {
                 lock_audio();
@@ -535,7 +536,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028F2CBu: { /* AIL_init_sequence(seq, data_ptr, seq_num) -> 1=ok */
+        case HOOK_AIL_INIT_SEQUENCE: { /* AIL_init_sequence(seq, data_ptr, seq_num) -> 1=ok */
             int id = (int)arg_u32(c, 0) - 1;
             uint32_t data_ptr = arg_u32(c, 1);
             int seq_num = (int)arg_u32(c, 2);
@@ -566,7 +567,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028F3C4u: { /* AIL_start_sequence(seq) */
+        case HOOK_AIL_START_SEQUENCE: { /* AIL_start_sequence(seq) */
             int id = (int)arg_u32(c, 0) - 1;
             if (id >= 0 && id < MAX_MIDI_SEQS) {
                 lock_audio();
@@ -580,7 +581,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028F431u: { /* AIL_stop_sequence(seq) */
+        case HOOK_AIL_STOP_SEQUENCE: { /* AIL_stop_sequence(seq) */
             int id = (int)arg_u32(c, 0) - 1;
             if (id >= 0 && id < MAX_MIDI_SEQS) {
                 lock_audio();
@@ -592,7 +593,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028F49Eu: { /* AIL_resume_sequence(seq) */
+        case HOOK_AIL_RESUME_SEQUENCE: { /* AIL_resume_sequence(seq) */
             int id = (int)arg_u32(c, 0) - 1;
             if (id >= 0 && id < MAX_MIDI_SEQS) {
                 lock_audio();
@@ -603,7 +604,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028F50Bu: { /* AIL_end_sequence(seq) */
+        case HOOK_AIL_END_SEQUENCE: { /* AIL_end_sequence(seq) */
             int id = (int)arg_u32(c, 0) - 1;
             if (id >= 0 && id < MAX_MIDI_SEQS) {
                 lock_audio();
@@ -615,7 +616,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028F5FAu: { /* AIL_set_sequence_volume(seq, vol, ms) */
+        case HOOK_AIL_SET_SEQUENCE_VOLUME: { /* AIL_set_sequence_volume(seq, vol, ms) */
             int id = (int)arg_u32(c, 0) - 1;
             int vol = (int)arg_u32(c, 1);
             if (id >= 0 && id < MAX_MIDI_SEQS) {
@@ -626,7 +627,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028F67Cu: { /* AIL_set_sequence_loop_count(seq, loops) */
+        case HOOK_AIL_SET_SEQUENCE_LOOP_COUNT: { /* AIL_set_sequence_loop_count(seq, loops) */
             int id = (int)arg_u32(c, 0) - 1;
             int loops = (int)arg_u32(c, 1);
             if (id >= 0 && id < MAX_MIDI_SEQS) g_seqs[id].loop_cnt = loops;
@@ -634,7 +635,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028F6F2u: { /* AIL_sequence_status(seq) */
+        case HOOK_AIL_SEQUENCE_STATUS: { /* AIL_sequence_status(seq) */
             int id = (int)arg_u32(c, 0) - 1;
             uint32_t st = AIL_SEQ_DONE;
             if (id >= 0 && id < MAX_MIDI_SEQS && g_seqs[id].playing) st = AIL_SEQ_PLAYING;
@@ -644,7 +645,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
         }
 
         /* ---- Digital PCM Sample API ---- */
-        case 0x0028D649u: { /* AIL_allocate_sample_handle */
+        case HOOK_AIL_ALLOCATE_SAMPLE_HANDLE: {
             uint32_t h = 0;
             lock_audio();
             for (int i = 0; i < MAX_DIG_SAMPLES; i++) {
@@ -665,7 +666,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028D82Du: { /* AIL_release_sample_handle(smp) */
+        case HOOK_AIL_RELEASE_SAMPLE_HANDLE: { /* AIL_release_sample_handle(smp) */
             int id = (int)arg_u32(c, 0) - 1;
             if (id >= 0 && id < MAX_DIG_SAMPLES) {
                 lock_audio();
@@ -677,7 +678,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028D89Au: { /* AIL_init_sample(smp) */
+        case HOOK_AIL_INIT_SAMPLE: { /* AIL_init_sample(smp) */
             int id = (int)arg_u32(c, 0) - 1;
             if (id >= 0 && id < MAX_DIG_SAMPLES) {
                 lock_audio();
@@ -694,7 +695,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028DA0Du: { /* AIL_set_sample_address(smp, ptr, len) */
+        case HOOK_AIL_SET_SAMPLE_ADDRESS: { /* AIL_set_sample_address(smp, ptr, len) */
             int id = (int)arg_u32(c, 0) - 1;
             uint32_t ptr = arg_u32(c, 1);
             uint32_t len = arg_u32(c, 2);
@@ -714,7 +715,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028DD3Bu: { /* AIL_set_sample_playback_rate(smp, hz) */
+        case HOOK_AIL_SET_SAMPLE_PLAYBACK_RATE: { /* AIL_set_sample_playback_rate(smp, hz) */
             int id = (int)arg_u32(c, 0) - 1;
             int hz = (int)arg_u32(c, 1);
             if (id >= 0 && id < MAX_DIG_SAMPLES && hz > 100 && hz <= 48000) {
@@ -725,7 +726,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028DCC5u: { /* AIL_set_sample_volume(smp, vol) */
+        case HOOK_AIL_SET_SAMPLE_VOLUME: { /* AIL_set_sample_volume(smp, vol) */
             int id = (int)arg_u32(c, 0) - 1;
             int vol = (int)arg_u32(c, 1);
             if (id >= 0 && id < MAX_DIG_SAMPLES) {
@@ -736,7 +737,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028DDB1u: { /* AIL_set_sample_pan(smp, pan) */
+        case HOOK_AIL_SET_SAMPLE_PAN: { /* AIL_set_sample_pan(smp, pan) */
             int id = (int)arg_u32(c, 0) - 1;
             int pan = (int)arg_u32(c, 1);
             if (id >= 0 && id < MAX_DIG_SAMPLES) {
@@ -747,7 +748,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028DE27u: { /* AIL_set_sample_loop_count(smp, loops) */
+        case HOOK_AIL_SET_SAMPLE_LOOP_COUNT: { /* AIL_set_sample_loop_count(smp, loops) */
             int id = (int)arg_u32(c, 0) - 1;
             int loops = (int)arg_u32(c, 1);
             if (id >= 0 && id < MAX_DIG_SAMPLES) g_samples[id].loop_cnt = loops;
@@ -755,7 +756,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028DB11u: { /* AIL_start_sample(smp) */
+        case HOOK_AIL_START_SAMPLE: { /* AIL_start_sample(smp) */
             int id = (int)arg_u32(c, 0) - 1;
             if (id >= 0 && id < MAX_DIG_SAMPLES) {
                 lock_audio();
@@ -767,7 +768,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028DC58u: { /* AIL_end_sample(smp) */
+        case HOOK_AIL_END_SAMPLE: { /* AIL_end_sample(smp) */
             int id = (int)arg_u32(c, 0) - 1;
             if (id >= 0 && id < MAX_DIG_SAMPLES) {
                 lock_audio();
@@ -778,7 +779,7 @@ bool audio_try_ail_hook(CPU *c, uint32_t ip) {
             c->eip = pop32(c);
             return true;
         }
-        case 0x0028DE9Du: { /* AIL_sample_status(smp) */
+        case HOOK_AIL_SAMPLE_STATUS: { /* AIL_sample_status(smp) */
             int id = (int)arg_u32(c, 0) - 1;
             uint32_t st = AIL_SMP_DONE;
             if (id >= 0 && id < MAX_DIG_SAMPLES && g_samples[id].playing) st = AIL_SMP_PLAYING;

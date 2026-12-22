@@ -15,7 +15,6 @@ void hud_show_toast(const char *msg);
 void hud_toggle_help(void);
 void hud_set_classic_options_open(bool open);
 bool hud_is_classic_options_open(void);
-void hud_set_title_screen(bool on);
 bool hud_is_menu_open(void);
 void hud_set_mouse_pos(int gx, int gy);
 void hud_get_mouse_pos(int *gx, int *gy);

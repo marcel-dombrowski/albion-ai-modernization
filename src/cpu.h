@@ -45,7 +45,6 @@ typedef struct CPU {
     /* Execution state */
     bool running;
     int exit_code;
-    uint64_t insn_count;
     uint64_t fallback_count;
 
     /* Timer / IRQ polling counter */
@@ -491,5 +490,11 @@ extern uint16_t g_chunk_map[CODE_MAP_SIZE];
 extern const ChunkFn g_chunks[];
 extern const uint32_t g_chunk_count;
 void init_chunk_map(void);
+
+/* Run the generated code at c->eip, or interpret one instruction if there is none */
+static inline void cpu_dispatch(CPU *c) {
+    uint32_t off = c->eip - CODE_MAP_BASE;
+    g_chunks[off < CODE_MAP_SIZE ? g_chunk_map[off] : 0](c);
+}
 
 #endif /* ALBION_CPU_H */

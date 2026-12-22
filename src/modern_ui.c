@@ -164,7 +164,6 @@ static char     g_toast_msg[96] = {0};
 static uint32_t g_toast_until_ms = 0;
 static bool     g_classic_options_open = false; /* True while Albion's real Options window (0x233DFD..0x233E6C) is open */
 static bool     g_standalone_open = false;      /* True if opened via F12 outside Albion's Options menu */
-static bool     g_title_screen = false;         /* True while Albion's Title Screen is displayed */
 static bool     g_req_quicksave = false;
 static bool     g_req_quickload = false;
 static int      g_menu_tab = 0;                 /* 0 = Classic, 1 = Modern, 2 = TTS & Voices, 3 = More Cast */
@@ -180,7 +179,6 @@ void hud_show_toast(const char *msg) {
     g_toast_until_ms = SDL_GetTicks() + 2600u;
 }
 
-void hud_set_title_screen(bool on) { g_title_screen = on; }
 void hud_request_quicksave(void)   { g_req_quicksave = true; }
 void hud_request_quickload(void)   { g_req_quickload = true; }
 bool hud_consume_quicksave(void)   { bool r = g_req_quicksave; g_req_quicksave = false; return r; }

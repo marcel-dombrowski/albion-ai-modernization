@@ -1,3 +1,4 @@
+#include "albion_addrs.h"
 #include "gamepad_sdl.h"
 #include "modern_ui.h"
 #include <math.h>
@@ -78,7 +79,7 @@ void gamepad_notify_kbm_activity(void) { g_pad_active = false; }
 static int count_party_slots(CPU *c, int slots[6]) {
     int cnt = 0;
     for (int s = 0; s < 6; s++) {
-        if (mem_r16(c, 0x00353CBEu + (uint32_t)s * 2u) != 0u) {
+        if (mem_r16(c, G_PARTY_MEMBERS + (uint32_t)s * 2u) != 0u) {
             slots[cnt++] = s;
         }
     }
@@ -92,7 +93,7 @@ static void set_move_key(CPU *c, const GamepadHooks *h, bool *state, bool want, 
         bool any_strafe = (g_held_a || g_held_d);
         if (any_strafe != g_held_strafe) {
             g_held_strafe = any_strafe;
-            mem_w8(c, 0x0033FF24u + 0x38u, any_strafe ? 1u : 0u);
+            mem_w8(c, G_KEY_STATE + 0x38u, any_strafe ? 1u : 0u);
         }
     }
     if (h && h->send_key) h->send_key(c, sc, 0, want);
@@ -105,11 +106,11 @@ static void release_all_movement(CPU *c, const GamepadHooks *h) {
     set_move_key(c, h, &g_held_d, false, 0x4Du, true);
     if (g_held_strafe) {
         g_held_strafe = false;
-        mem_w8(c, 0x0033FF24u + 0x38u, 0u);
+        mem_w8(c, G_KEY_STATE + 0x38u, 0u);
     }
     if (g_held_sprint) {
         g_held_sprint = false;
-        mem_w8(c, 0x0033FF24u + 0x1Du, 0u);
+        mem_w8(c, G_KEY_STATE + 0x1Du, 0u);
     }
 }
 
@@ -381,7 +382,7 @@ void gamepad_update(CPU *c, const GamepadHooks *h) {
         bool want_sprint = (lt > 0.25f);
         if (want_sprint != g_held_sprint) {
             g_held_sprint = want_sprint;
-            mem_w8(c, 0x0033FF24u + 0x1Du, want_sprint ? 1u : 0u);
+            mem_w8(c, G_KEY_STATE + 0x1Du, want_sprint ? 1u : 0u);
         }
 
         /* Right Stick: smooth quadratic-curve analog 3D camera yaw & +-85 deg pitch */

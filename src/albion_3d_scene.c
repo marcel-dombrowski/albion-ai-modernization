@@ -1,3 +1,4 @@
+#include "albion_addrs.h"
 #include "albion_3d_scene.h"
 #include <SDL2/SDL.h>
 #include <math.h>
@@ -186,8 +187,8 @@ static void rebuild_atlas(CPU *c, const uint32_t *world_pal, const uint32_t *sky
     atlas_reset();
 
     /* 1. Floors & Ceilings (64x64 packed into 256-wide buffers, descriptors at 0x3501D4 + i*80 + frame*10) */
-    uint32_t floors_ptr = mem_r32(c, 0x0034A4A6u);
-    uint16_t nr_floors  = mem_r16(c, 0x003511C4u);
+    uint32_t floors_ptr = mem_r32(c, G_FLOORS_PTR);
+    uint16_t nr_floors  = mem_r16(c, G_FLOOR_COUNT);
     if (nr_floors > 250u) nr_floors = 250u;
     for (uint16_t i = 0; i < nr_floors; i++) {
         uint8_t nframes = 1u;
@@ -196,12 +197,12 @@ static void rebuild_atlas(CPU *c, const uint32_t *world_pal, const uint32_t *sky
             if (nframes == 0u || nframes > 8u) nframes = 1u;
         }
         uint32_t frame = (nframes > 1u) ? (anim_tick % nframes) : 0u;
-        uint32_t desc  = 0x003501D4u + (uint32_t)i * 80u + frame * 10u;
+        uint32_t desc  = G_FLOOR_TEXTURES + (uint32_t)i * 80u + frame * 10u;
         uint16_t off_x = mem_r16(c, desc + 0u);
         uint32_t fhnd  = mem_r32(c, desc + 6u);
         uint32_t base  = handle_to_ptr(c, fhnd);
         if (base == 0u && frame != 0u) {
-            desc  = 0x003501D4u + (uint32_t)i * 80u;
+            desc  = G_FLOOR_TEXTURES + (uint32_t)i * 80u;
             off_x = mem_r16(c, desc + 0u);
             fhnd  = mem_r32(c, desc + 6u);
             base  = handle_to_ptr(c, fhnd);
@@ -229,22 +230,22 @@ static void rebuild_atlas(CPU *c, const uint32_t *world_pal, const uint32_t *sky
     }
 
     /* 2. Walls (permanent offset table: LAB_data + mem_r32(0x3500E4 + i*4), descriptors at 0x34A8EC + i*36 + frame*4) */
-    uint32_t lab_ptr  = handle_to_ptr(c, mem_r32(c, 0x003511B0u));
-    uint16_t nr_walls = mem_r16(c, 0x003511C2u);
+    uint32_t lab_ptr  = handle_to_ptr(c, mem_r32(c, G_LABDATA_HANDLE));
+    uint16_t nr_walls = mem_r16(c, G_WALL_COUNT);
     if (nr_walls > 250u) nr_walls = 250u;
     if (lab_ptr != 0u && lab_ptr < c->mem_size) {
         for (uint16_t i = 0; i < nr_walls; i++) {
-            uint32_t wptr = lab_ptr + mem_r32(c, 0x003500E4u + (uint32_t)i * 4u);
+            uint32_t wptr = lab_ptr + mem_r32(c, G_WALL_OFFSETS + (uint32_t)i * 4u);
             if (wptr == 0u || wptr + 16u >= c->mem_size) continue;
             uint16_t ww = mem_r16(c, wptr + 10u);
             uint16_t wh = mem_r16(c, wptr + 12u);
             if (ww == 0u || wh == 0u || ww > 256u || wh > 256u) continue;
-            uint8_t state = mem_r8(c, 0x00351173u + (uint32_t)(i + 1));
+            uint8_t state = mem_r8(c, G_WALL_STATE + (uint32_t)(i + 1));
             uint8_t nframes = mem_r8(c, wptr + 6u);
             if (nframes == 0u || nframes > 8u) nframes = 1u;
             uint32_t frame = (state == 2u || state >= 4u) ? 8u : ((nframes > 1u) ? (anim_tick % nframes) : 0u);
-            uint32_t tdesc = mem_r32(c, 0x0034A8ECu + (uint32_t)i * 36u + frame * 4u);
-            if (tdesc == 0u) tdesc = mem_r32(c, 0x0034A8ECu + (uint32_t)i * 36u);
+            uint32_t tdesc = mem_r32(c, G_WALL_TEXTURES + (uint32_t)i * 36u + frame * 4u);
+            if (tdesc == 0u) tdesc = mem_r32(c, G_WALL_TEXTURES + (uint32_t)i * 36u);
             if (tdesc == 0u || tdesc + 10u >= c->mem_size) continue;
             uint16_t toff = mem_r16(c, tdesc);
             uint32_t thnd = mem_r32(c, tdesc + 6u);
@@ -256,8 +257,8 @@ static void rebuild_atlas(CPU *c, const uint32_t *world_pal, const uint32_t *sky
     }
 
     /* 3. 3D Objects (Objects_ptr at 0x34A4AA, 16 bytes each; 0-based descriptor ptr table at 0x34EBF4 + i*32 + frame*4!) */
-    uint32_t objs_ptr = mem_r32(c, 0x0034A4AAu);
-    uint16_t nr_objs  = mem_r16(c, 0x003511CAu);
+    uint32_t objs_ptr = mem_r32(c, G_OBJECTS_PTR);
+    uint16_t nr_objs  = mem_r16(c, G_OBJECT_COUNT);
     if (nr_objs > 250u) nr_objs = 250u;
     if (objs_ptr != 0u && objs_ptr < c->mem_size) {
         for (uint16_t i = 0; i < nr_objs; i++) {
@@ -265,8 +266,8 @@ static void rebuild_atlas(CPU *c, const uint32_t *world_pal, const uint32_t *sky
             uint8_t  nframes = mem_r8(c, optr + 6u);
             if (nframes == 0u || nframes > 8u) nframes = 1u;
             uint32_t frame = (nframes > 1u) ? (anim_tick % nframes) : 0u;
-            uint32_t tdesc = mem_r32(c, 0x0034EBF4u + (uint32_t)i * 32u + frame * 4u);
-            if (tdesc == 0u) tdesc = mem_r32(c, 0x0034EBF4u + (uint32_t)i * 32u);
+            uint32_t tdesc = mem_r32(c, G_OBJECT_TEXTURES + (uint32_t)i * 32u + frame * 4u);
+            if (tdesc == 0u) tdesc = mem_r32(c, G_OBJECT_TEXTURES + (uint32_t)i * 32u);
             if (tdesc == 0u || tdesc + 10u >= c->mem_size) continue;
             uint16_t toff = mem_r16(c, tdesc + 0u);
             uint16_t th   = mem_r16(c, tdesc + 2u);
@@ -281,9 +282,9 @@ static void rebuild_atlas(CPU *c, const uint32_t *world_pal, const uint32_t *sky
     }
 
     /* 4. Sky Background Panorama (0x34A4D2, width 0x34A4D6, height 0x34A4D8) */
-    uint32_t bg_ptr = mem_r32(c, 0x0034A4D2u);
-    uint16_t bg_w   = mem_r16(c, 0x0034A4D6u);
-    uint16_t bg_h   = mem_r16(c, 0x0034A4D8u);
+    uint32_t bg_ptr = mem_r32(c, G_SKY_PTR);
+    uint16_t bg_w   = mem_r16(c, G_SKY_WIDTH);
+    uint16_t bg_h   = mem_r16(c, G_SKY_HEIGHT);
     if (bg_ptr != 0u && bg_w > 0u && bg_h > 0u && bg_w <= 1024u && bg_h <= 512u) {
         g_sky_uv = atlas_blit_indexed(c, sky_pal, bg_ptr, (int)bg_w, (int)bg_h, (int)bg_w, false, false);
         /* Sample average lower-horizon color of sky panorama so atmospheric fog blends seamlessly */
@@ -315,15 +316,15 @@ bool albion_3d_build_scene(CPU *c, const uint32_t *palette,
     memset(out_scene, 0, sizeof(*out_scene));
     if (!c || !palette) return false;
 
-    uint16_t map_nr = mem_r16(c, 0x00353B32u);
-    uint32_t map_hdr = handle_to_ptr(c, mem_r32(c, 0x00347980u));
+    uint16_t map_nr = mem_r16(c, G_MAP_NR);
+    uint32_t map_hdr = handle_to_ptr(c, mem_r32(c, G_MAP_HANDLE));
     if (map_hdr == 0u || map_hdr + 8u >= c->mem_size) return false;
     uint16_t map_w  = mem_r8(c, map_hdr + 4u);
     uint16_t map_h  = mem_r8(c, map_hdr + 5u);
-    uint16_t sq_sz  = mem_r16(c, 0x0034A4A0u);
-    uint16_t wall_h_raw = mem_r16(c, 0x0034A49Eu);
-    uint16_t cam_h_raw  = mem_r16(c, 0x0034A490u);
-    uint32_t tiles_ptr  = mem_r32(c, 0x0034A4B8u);
+    uint16_t sq_sz  = mem_r16(c, G_SQUARE3D_SIZE);
+    uint16_t wall_h_raw = mem_r16(c, G_WALL3D_HEIGHT);
+    uint16_t cam_h_raw  = mem_r16(c, G_CAM3D_HEIGHT);
+    uint32_t tiles_ptr  = mem_r32(c, G_MAP3D_TILES_PTR);
 
     if (map_w == 0u || map_h == 0u || sq_sz == 0u || tiles_ptr == 0u || tiles_ptr >= c->mem_size) {
         return false;
@@ -332,7 +333,7 @@ bool albion_3d_build_scene(CPU *c, const uint32_t *palette,
     /* Build effective 3D world palette through Albion's live 3D Shade Table (handle at 0x3511B4).
        Albion animates 3D water, fountains, and lava by cycling entries inside this shade table! */
     uint32_t world_pal[256];
-    uint32_t shade_base = handle_to_ptr(c, mem_r32(c, 0x003511B4u));
+    uint32_t shade_base = handle_to_ptr(c, mem_r32(c, G_SHADE_TABLE_HANDLE));
     uint32_t shade_tbl  = (shade_base != 0u) ? ((shade_base + 0x100u) & ~0xFFu) : 0u;
     uint32_t shade_row  = shade_tbl;
     if (shade_tbl != 0u && shade_tbl + 63u * 256u < c->mem_size) {
@@ -372,12 +373,12 @@ bool albion_3d_build_scene(CPU *c, const uint32_t *palette,
 
     float inv_sq = 1.0f / (float)sq_sz;
     float wall_h = (wall_h_raw > 0u) ? ((float)wall_h_raw * inv_sq) : 0.72f;
-    float cam_x  = (float)(mem_r32(c, 0x0034A480u) >> 16) * inv_sq;
+    float cam_x  = (float)(mem_r32(c, G_CAM3D_X) >> 16) * inv_sq;
     float cam_y  = (cam_h_raw > 0u) ? ((float)cam_h_raw * inv_sq) : 0.34f;
-    float y3dm   = (float)mem_r32(c, 0x0034A488u) * inv_sq;
+    float y3dm   = (float)mem_r32(c, G_CAM3D_Y) * inv_sq;
     float cam_z  = (float)map_h - y3dm;
 
-    uint32_t ang_raw = (mem_r32(c, 0x0034A48Cu) >> 16) & 0x3FFFu;
+    uint32_t ang_raw = (mem_r32(c, G_CAM3D_ANGLE) >> 16) & 0x3FFFu;
     float yaw = (float)ang_raw * (2.0f * (float)M_PI / 16384.0f);
 
     float cp = cosf(pitch_rad), sp = sinf(pitch_rad);
@@ -457,10 +458,10 @@ bool albion_3d_build_scene(CPU *c, const uint32_t *palette,
     int z_min = cz - 28; if (z_min < 0) z_min = 0;
     int z_max = cz + 28; if (z_max >= (int)map_h) z_max = (int)map_h - 1;
 
-    uint32_t grp_ptr  = mem_r32(c, 0x0034A4A2u);
-    uint16_t nr_grps  = mem_r16(c, 0x003511C8u);
-    uint32_t objs_ptr = mem_r32(c, 0x0034A4AAu);
-    uint16_t nr_objs  = mem_r16(c, 0x003511CAu);
+    uint32_t grp_ptr  = mem_r32(c, G_OBJECT_GROUPS_PTR);
+    uint16_t nr_grps  = mem_r16(c, G_OBJECT_GROUP_COUNT);
+    uint32_t objs_ptr = mem_r32(c, G_OBJECTS_PTR);
+    uint16_t nr_objs  = mem_r16(c, G_OBJECT_COUNT);
 
     for (int ty = z_min; ty <= z_max; ty++) {
         for (int tx = x_min; tx <= x_max; tx++) {
@@ -587,8 +588,8 @@ bool albion_3d_build_scene(CPU *c, const uint32_t *palette,
     }
 
     /* ---- Dynamic 3D NPCs (0x34A4B2, count at 0x34A4B6) ---- */
-    uint32_t npc_ptr = mem_r32(c, 0x0034A4B2u);
-    uint16_t nr_npcs = mem_r16(c, 0x0034A4B6u);
+    uint32_t npc_ptr = mem_r32(c, G_NPCS3D_PTR);
+    uint16_t nr_npcs = mem_r16(c, G_NPCS3D_COUNT);
     if (nr_npcs > 96u) nr_npcs = 96u;
     if (npc_ptr != 0u && grp_ptr != 0u && objs_ptr != 0u) {
         for (uint16_t i = 0; i < nr_npcs; i++) {

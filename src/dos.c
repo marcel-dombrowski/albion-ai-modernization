@@ -237,7 +237,26 @@ static bool wild_match_ci(const char *pat, const char *str) {
     return *str == '\0';
 }
 
+/* Albion exits and is started again around the intro and credits videos, in the same process.
+   Every start must see a freshly booted DOS, above all with all of its memory free again. */
+static void reset_dos_state(void) {
+    snprintf(g_cwd, sizeof(g_cwd), "ALBION");
+    g_cur_drive = 2;
+    g_dta_addr = PSP_LIN_ADDR + 0x80u;
+    g_low_bump = LOW_MEM_START;
+    g_ext_bump = EXT_MEM_START;
+    memset(g_mem_blocks, 0, sizeof(g_mem_blocks));
+    g_next_handle = 0x1000u;
+    g_sel_count = 0;
+    g_next_sel = 0x0200u;
+    memset(g_pm_irq_vec, 0, sizeof(g_pm_irq_vec));
+    g_last_irq0_us = 0;
+    g_pit_reload = 0;
+    g_pit_hi_byte = false;
+}
+
 void dos_init(CPU *c, const char *data_dir, const char *cmdline) {
+    reset_dos_state();
     gettimeofday(&g_start_tv, NULL);
     snprintf(g_data_dir, sizeof(g_data_dir), "%s", data_dir);
 
@@ -247,7 +266,6 @@ void dos_init(CPU *c, const char *data_dir, const char *cmdline) {
     iso_mount(gog_path);
 
     /* Initialize selectors */
-    g_sel_count = 0;
     add_selector(CODE_SELECTOR, 0, 0xFFFFFFFFu);
     add_selector(DATA_SELECTOR, 0, 0xFFFFFFFFu);
     add_selector(PSP_SELECTOR, PSP_LIN_ADDR, 0x0100u);
@@ -1031,12 +1049,7 @@ void cpu_invoke_irq(CPU *c, uint8_t vec) {
             if (c->eip == IRQ_RET_SENTINEL) break;
             continue;
         }
-        uint32_t ip = c->eip;
-        uint16_t cid = 0;
-        if (ip >= CODE_MAP_BASE && ip < CODE_MAP_BASE + CODE_MAP_SIZE) {
-            cid = g_chunk_map[ip - CODE_MAP_BASE];
-        }
-        g_chunks[cid](c);
+        cpu_dispatch(c);
     }
 
     c->eip = saved_eip;
@@ -1069,12 +1082,7 @@ void cpu_invoke_far_cb(CPU *c, uint32_t addr, uint32_t eax, uint32_t ebx,
 
     for (int guard = 0; guard < 20000 && c->running; guard++) {
         if (c->eip == IRQ_RET_SENTINEL) break;
-        uint32_t ip = c->eip;
-        uint16_t cid = 0;
-        if (ip >= CODE_MAP_BASE && ip < CODE_MAP_BASE + CODE_MAP_SIZE) {
-            cid = g_chunk_map[ip - CODE_MAP_BASE];
-        }
-        g_chunks[cid](c);
+        cpu_dispatch(c);
     }
 
     memcpy(c->r, saved_r, sizeof(saved_r));
@@ -1088,6 +1096,7 @@ void cpu_periodic_poll(CPU *c) {
     c->poll_countdown = 16384u;
     c->poll_count++;
     if (c->max_polls > 0 && c->poll_count >= c->max_polls) {
+        if (c->running) fprintf(stderr, "[DIAG] Reached max_polls\n");
         c->running = false;
         return;
     }

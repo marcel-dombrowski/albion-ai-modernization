@@ -1,3 +1,4 @@
+#include "albion_addrs.h"
 #include "tts_engine.h"
 #include "audio_sdl.h"
 #include <ctype.h>
@@ -74,6 +75,7 @@ static pid_t    g_worker_pid = -1;
 static int      g_to_worker_fd = -1;
 static int      g_from_worker_fd = -1;
 static pthread_t g_reader_thread;
+static bool      g_reader_started = false;
 static bool     g_reader_running = false;
 static pthread_mutex_t g_tts_lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile uint32_t g_current_req_id = 0;
@@ -330,6 +332,9 @@ void tts_init(const char *data_dir, bool headless) {
         return;
     }
 
+    /* A worker that died must cost us the voices, not the whole game */
+    signal(SIGPIPE, SIG_IGN);
+
     int p_in[2], p_out[2];
     if (pipe(p_in) != 0 || pipe(p_out) != 0) return;
 
@@ -339,6 +344,7 @@ void tts_init(const char *data_dir, bool headless) {
         dup2(p_out[1], STDOUT_FILENO);
         close(p_in[0]); close(p_in[1]);
         close(p_out[0]); close(p_out[1]);
+        signal(SIGPIPE, SIG_DFL);
         execl(py_path, py_path, "-u", worker_path, (char *)NULL);
         _exit(127);
     }
@@ -355,7 +361,7 @@ void tts_init(const char *data_dir, bool headless) {
     g_from_worker_fd = p_out[0];
     g_reader_running = true;
     g_tts_available = true;
-    pthread_create(&g_reader_thread, NULL, tts_reader_main, NULL);
+    g_reader_started = (pthread_create(&g_reader_thread, NULL, tts_reader_main, NULL) == 0);
     fprintf(stderr, "[TTS] Started Kokoro-82M neural TTS worker (pid=%d)\n", (int)pid);
 }
 
@@ -372,6 +378,11 @@ void tts_shutdown(void) {
         int st = 0;
         waitpid(g_worker_pid, &st, 0);
         g_worker_pid = -1;
+    }
+    if (g_reader_started) {
+        /* The dead worker closed its end of the pipe, so the reader sees end of file */
+        pthread_join(g_reader_thread, NULL);
+        g_reader_started = false;
     }
     if (g_from_worker_fd >= 0) {
         close(g_from_worker_fd);
@@ -575,8 +586,10 @@ void tts_speak(const char *speaker, int sex, const char *raw_text) {
                      "{\"id\":%u,\"voice\":\"%s\",\"speed\":%.2f,\"text\":\"%s\"}\n",
                      req_id, voice, speed, esc);
     if (n > 0) {
-        ssize_t wr = write(g_to_worker_fd, msg, (size_t)n);
-        (void)wr;
+        if (write(g_to_worker_fd, msg, (size_t)n) < 0 && errno == EPIPE) {
+            fprintf(stderr, "[TTS] Worker has stopped, speech is off until the next start\n");
+            g_tts_available = false;
+        }
     }
     pthread_mutex_unlock(&g_tts_lock);
 
@@ -648,39 +661,39 @@ void tts_on_ip(CPU *c, uint32_t ip) {
     }
 
     switch (ip) {
-        case 0x0023A602u: {
+        case HOOK_EVENT_TEXT_PARTY: {
             /* events.c Text_event: Party member speaking ([ebp-8] = char_id) */
             uint16_t char_id = mem_r16(c, c->r[REG_EBP] - 8u);
             set_pending_from_prt(char_id);
             break;
         }
-        case 0x0026B37Cu: {
+        case HOOK_SCRIPT_TEXT_PARTY: {
             /* script.c party_member_text: Cutscene party member speaking ([ebp-16] = char_id) */
             uint16_t char_id = mem_r16(c, c->r[REG_EBP] - 16u);
             set_pending_from_prt(char_id);
             break;
         }
-        case 0x0023A69Du: {
+        case HOOK_EVENT_TEXT_NPC: {
             /* events.c Text_event: NPC speaking (EAX = CHAR_DATA*) */
             capture_npc_from_char_ptr(c, c->r[REG_EAX], mem_r16(c, c->r[REG_EBP] - 8u));
             break;
         }
-        case 0x0026B481u: {
+        case HOOK_SCRIPT_TEXT_NPC: {
             /* script.c npc_text: Cutscene NPC speaking (EAX = CHAR_DATA*) */
             capture_npc_from_char_ptr(c, c->r[REG_EAX], mem_r16(c, c->r[REG_EBP] - 12u));
             break;
         }
-        case 0x0023A7D6u:
-        case 0x0026B580u: {
+        case HOOK_EVENT_TEXT_ACTIVE:
+        case HOOK_SCRIPT_TEXT_ACTIVE: {
             /* events.c / script.c: Active party member speaking */
-            uint16_t slot = mem_r16(c, 0x00353CBCu);
+            uint16_t slot = mem_r16(c, G_ACTIVE_MEMBER);
             if (slot >= 1 && slot <= 6) {
-                uint16_t char_id = mem_r16(c, 0x00353CBEu + (uint32_t)(slot - 1) * 2u);
+                uint16_t char_id = mem_r16(c, G_PARTY_MEMBERS + (uint32_t)(slot - 1) * 2u);
                 set_pending_from_prt(char_id);
             }
             break;
         }
-        case 0x0027DC07u: {
+        case HOOK_TEXT_WINDOW: {
             /* Do_text_window(EAX = Text_ptr): Narrator / un-portraited text */
             char raw[1536];
             read_guest_str(c, c->r[REG_EAX], raw, sizeof(raw));
@@ -690,7 +703,7 @@ void tts_on_ip(CPU *c, uint32_t ip) {
             }
             break;
         }
-        case 0x0027DE99u: {
+        case HOOK_TEXT_WINDOW_PORTRAIT: {
             /* Do_text_window_with_portrait(EAX = Text_ptr, ...): Character dialog box */
             char raw[1536];
             read_guest_str(c, c->r[REG_EAX], raw, sizeof(raw));
@@ -704,13 +717,13 @@ void tts_on_ip(CPU *c, uint32_t ip) {
             g_pending_sex = -1;
             break;
         }
-        case 0x00295742u: {
+        case HOOK_DISPLAY_TEXT_AND_WAIT: {
             /* Display_text_and_wait(EAX=OPM, EDX=Text_ptr, EBX=Wait_flag) in dialogue.c */
-            uint16_t in_dialogue = mem_r16(c, 0x0035E5BEu);
+            uint16_t in_dialogue = mem_r16(c, G_IN_DIALOGUE);
             uint16_t wait_flag   = (uint16_t)(c->r[REG_EBX] & 0xFFFFu);
             if (in_dialogue && wait_flag) {
-                uint16_t char_type  = mem_r16(c, 0x0035E5C2u); /* 0=party, 1=NPC */
-                uint16_t char_index = mem_r16(c, 0x0035E5C0u);
+                uint16_t char_type  = mem_r16(c, G_DIALOGUE_CHAR_TYPE); /* 0=party, 1=NPC */
+                uint16_t char_index = mem_r16(c, G_DIALOGUE_CHAR_INDEX);
                 if (char_type == 0) set_pending_from_prt(char_index);
                 else                set_pending_from_npc(char_index);
                 char raw[1536];
