@@ -15,6 +15,12 @@ void video_present_if_due(CPU *c);
    *gx and *gy keep their values if nothing is on screen yet. */
 void video_window_to_game(int mx, int my, int *gx, int *gy);
 
+/* Whether the last mapped position was on a floating portrait of the 2D view */
+bool video_mouse_on_portrait(void);
+
+/* The 480x240 picture of the modern 2D view, made from the last rendered screen */
+const uint32_t *video_compose_2d_view(CPU *c, bool has_window);
+
 void video_toggle_classic_gfx(void);
 void video_toggle_fullscreen(void);
 void video_zoom_2d(int direction);

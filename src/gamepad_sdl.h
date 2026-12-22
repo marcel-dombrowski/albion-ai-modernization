@@ -17,6 +17,7 @@ typedef struct {
     void (*apply_3d_pitch)(CPU *c, int32_t delta);
     void (*send_key)(CPU *c, uint8_t scancode, uint8_t ascii, bool down);
     void (*send_click)(CPU *c, int gx, int gy, uint16_t button_mask);
+    void (*click_portrait)(CPU *c, int slot);
     void (*move_cursor)(CPU *c, int gx, int gy);
     void (*toggle_classic_gfx)(void);
     void (*hud_click)(int gx, int gy);

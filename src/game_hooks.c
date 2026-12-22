@@ -7,8 +7,10 @@
 #include "custom_cursors.h"
 #include "dos.h"
 #include "game_hooks.h"
+#include "map2d_view.h"
 #include "modern_ui.h"
 #include "tts_engine.h"
+#include "video_sdl.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <string.h>
@@ -190,14 +192,15 @@ static bool start_hover_query(CPU *c, uint32_t now_ms) {
     if (g_cfg.headless) return false;
     int gx = -1, gy = -1;
     hud_get_mouse_pos(&gx, &gy);
-    if (mem_r16(c, G_IS_3D_MAP) != 0 || gx < 0 || gy < 0 || gy >= 192 || hud_is_menu_open()) {
+    if (mem_r16(c, G_IS_3D_MAP) != 0 || gx < 0 || gy < 0 || gy >= map2d_view_height(c) ||
+        gx < map2d_view_x(c) || gx >= 480 - map2d_view_x(c) || video_mouse_on_portrait() || hud_is_menu_open()) {
         g_hover.desired = 0u;
         g_hover.last_x = g_hover.last_y = 0xFFFFu;
         return false;
     }
     int fine_x = (int)(mem_r32(c, G_SCROLL_X) & 15u);
     int fine_y = (int)(mem_r32(c, G_SCROLL_Y) & 15u);
-    uint16_t x = (uint16_t)(((gx + fine_x) >> 4) + mem_r16(c, G_MAP_WINDOW_X) + 1);
+    uint16_t x = (uint16_t)(((gx - map2d_view_x(c) + fine_x) >> 4) + mem_r16(c, G_MAP_WINDOW_X) + 1);
     uint16_t y = (uint16_t)(((gy + fine_y) >> 4) + mem_r16(c, G_MAP_WINDOW_Y) + 1);
     if (x == g_hover.last_x && y == g_hover.last_y && (now_ms - g_hover.last_ms) <= 250u) return false;
 
@@ -290,10 +293,10 @@ static bool on_widescreen(CPU *c, uint32_t ip) {
         c->r[REG_EDX] &= ~0x00010008u;
     }
     if (ip == HOOK_DRAW_MAIN_MENU) clear_beside_360_artwork(c);
-    return false;
+    return map2d_on_ip(c, ip);
 }
 
-/* Keep 2D pop-up menus (Do_PUM) completely inside the 480x192 borderless viewport */
+/* Keep 2D pop-up menus (Do_PUM) completely inside the part of the screen above the panel */
 static void clamp_popup_menu(CPU *c) {
     if (!video_is_modern_2d_active() || mem_r16(c, G_IS_3D_MAP) != 0u) return;
     if ((int16_t)(c->r[REG_EDX] & 0xFFFFu) > 100) c->r[REG_EDX] = 100u;

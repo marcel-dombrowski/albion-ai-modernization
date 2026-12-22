@@ -22,6 +22,6 @@ void vga_detect_geometry(void);
 /* Convert the visible screen to g_fb_w * g_fb_h ARGB pixels */
 void vga_render_argb(CPU *c, uint32_t *argb);
 /* Raw palette indices in VESA modes, NULL in VGA modes */
-const uint8_t *vga_vesa_pixels(CPU *c);
+uint8_t *vga_vesa_pixels(CPU *c);
 
 #endif /* ALBION_VGA_H */

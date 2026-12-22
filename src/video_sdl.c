@@ -5,11 +5,13 @@
 #include "game_state.h"
 #include "gamepad_sdl.h"
 #include "input_sdl.h"
+#include "map2d_view.h"
 #include "modern_ui.h"
 #include "vga.h"
 #include "video_sdl.h"
 #include "vk_renderer.h"
 #include <SDL.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -271,7 +273,8 @@ static void fill_widescreen_margins(CPU *c, const uint8_t *src) {
     /* 2. Centered 360px screens (e.g. Main Menu / Title at X=60..419): if X=420..479 is >85% blank,
           fill only index-0 pixels from the pristine SLAB right pillar (X=300..359) so the live
           software mouse cursor on the left pillar is never mirrored onto the right pillar. */
-    if (!is_left_anchored_360_screen(c)) {
+    bool narrow_map = map2d_view_x(c) > 0 && is_in_2d_map_screen(c, NULL);
+    if (!narrow_map && !is_left_anchored_360_screen(c)) {
         int up_blank = 0, up_cnt = 0;
         for (int y = 8; y < 184; y += 8) {
             for (int x = 424; x < 478; x += 6) {
@@ -332,7 +335,9 @@ static bool     g_2d_fullscreen_view = false;
 static bool     g_2d_has_window_mod = false;
 static int      g_2d_port_x0 = 0;
 static uint32_t g_3d_hud_buf[640 * 360];
-static uint32_t g_2d_full_buf[480 * 192];
+static uint32_t g_2d_full_buf[MAP2D_W * MAP2D_H];
+static bool     g_on_portrait = false; /* The mouse is on a floating portrait, at g_portrait_mx/my */
+static int      g_portrait_mx = 0, g_portrait_my = 0;
 
 bool video_is_modern_2d_active(void) {
     return !g_classic_gfx && g_fb_w == 480 && g_fb_h == 240;
@@ -445,6 +450,24 @@ static void render_floating_portraits(CPU *c, uint32_t *dst_buf, int buf_w, int 
             }
         }
     }
+}
+
+/* The 2D world as the player sees it: 480x240 of map, without the stone panel */
+const uint32_t *video_compose_2d_view(CPU *c, bool has_window) {
+    memcpy(g_2d_full_buf, g_argb_buf, sizeof(g_2d_full_buf));
+    const uint8_t *screen = vga_vesa_pixels(c);
+    if (screen && map2d_view_height(c) == MAP2D_H) map2d_draw_hidden_rows(c, screen, g_2d_full_buf);
+    if (!has_window) {
+        render_floating_portraits(c, g_2d_full_buf, MAP2D_W, MAP2D_H, &g_2d_port_x0);
+        if (g_vcfg.minimap_2d) draw_2d_minimap(c, g_2d_full_buf, MAP2D_W, MAP2D_H);
+    }
+    if (g_on_portrait && mem_r16(c, G_MOUSE_Y) == 215u) {
+        map2d_draw_cursor(c, g_2d_full_buf, g_portrait_mx, g_portrait_my, 0);
+    } else {
+        map2d_draw_cursor(c, g_2d_full_buf, (int16_t)mem_r16(c, G_MOUSE_X), (int16_t)mem_r16(c, G_MOUSE_Y),
+                          MAP2D_PANEL_Y);
+    }
+    return g_2d_full_buf;
 }
 
 void video_present(CPU *c) {
@@ -577,26 +600,20 @@ void video_present(CPU *c) {
         return;
     }
 
-    /* Modern Borderless 2D Exploration HUD: pure 480x192 2D world (no heavy bottom stone slab)
-       + transparent floating party portraits + slim health bars + contextual hover prompts! */
+    /* Modern 2D exploration: 480x240 of map (the rows behind the stone panel come from the game's
+       scroll buffer), floating portraits with health bars, and hover prompts */
     bool has_2d_win = false;
     bool on_2d_map = is_in_2d_map_screen(c, &has_2d_win);
     g_2d_has_window_mod = has_2d_win;
     g_2d_fullscreen_view = (!g_classic_gfx && !g_in_3d_now && g_fb_w == 480 && g_fb_h == 240 &&
                             on_2d_map && !hud_is_menu_open());
     if (g_2d_fullscreen_view) {
-        memcpy(g_2d_full_buf, g_argb_buf, (size_t)(480 * 192) * sizeof(uint32_t));
-        if (!g_2d_has_window_mod) {
-            render_floating_portraits(c, g_2d_full_buf, 480, 192, &g_2d_port_x0);
-            if (g_vcfg.minimap_2d) {
-                draw_2d_minimap(c, g_2d_full_buf, 480, 192);
-            }
-        }
-        if (!g_vcfg.headless) {
-            hud_render(g_2d_full_buf, 480, 192, &g_vcfg, SDL_GetTicks());
-        }
-        vk_renderer_present_2d(g_2d_full_buf, 480, 192,
-                               0, 0, win_w, win_h, eff_filter, &vp);
+        video_compose_2d_view(c, g_2d_has_window_mod);
+        hud_render(g_2d_full_buf, MAP2D_W, MAP2D_H, &g_vcfg, SDL_GetTicks());
+        compute_dst_rect_for(win_w, win_h, MAP2D_W, MAP2D_H);
+        vk_renderer_present_2d(g_2d_full_buf, MAP2D_W, MAP2D_H,
+                               g_dst_rect.x, g_dst_rect.y, g_dst_rect.w, g_dst_rect.h,
+                               eff_filter, &vp);
         g_last_present_ms = SDL_GetTicks();
         return;
     }
@@ -643,8 +660,25 @@ void video_present_if_due(CPU *c) {
     video_present(c);
 }
 
+static int clamp_int(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+/* Window position to a position in the shown picture, 0..1 inside it. SDL gives logical window
+   coordinates, while g_dst_rect is in drawable pixels (4K / HiDPI). */
+static void window_to_picture(int mx, int my, float *fx, float *fy) {
+    int win_w = 0, win_h = 0, draw_w = 0, draw_h = 0;
+    SDL_GetWindowSize(g_window, &win_w, &win_h);
+    vk_renderer_get_drawable_size(&draw_w, &draw_h);
+    if (win_w <= 0 || win_h <= 0 || draw_w <= 0 || draw_h <= 0 || g_dst_rect.w <= 0 || g_dst_rect.h <= 0) return;
+    /* + 0.5: the middle of the pixel that the mouse is on */
+    *fx = (((float)mx + 0.5f) * (float)draw_w / (float)win_w - (float)g_dst_rect.x) / (float)g_dst_rect.w;
+    *fy = (((float)my + 0.5f) * (float)draw_h / (float)win_h - (float)g_dst_rect.y) / (float)g_dst_rect.h;
+}
+
+bool video_mouse_on_portrait(void) { return g_on_portrait; }
+
 void video_window_to_game(int mx, int my, int *out_gx, int *out_gy) {
     int gx = *out_gx, gy = *out_gy;
+    g_on_portrait = false;
     if (g_3d_fullscreen_view) {
         /* Map fullscreen 3D click back to Albion's 480x240 coordinates (including floating bottom-center portraits!) */
         int win_w = 0, win_h = 0;
@@ -673,38 +707,30 @@ void video_window_to_game(int mx, int my, int *out_gx, int *out_gy) {
             gy = (win_h > 0) ? (my * 192 / win_h) : 96;
         }
     } else if (g_2d_fullscreen_view) {
-        /* Map fullscreen 480x192 modern 2D click back to Albion's 480x240 coords (including floating portraits!) */
-        int win_w = 0, win_h = 0;
-        SDL_GetWindowSize(g_window, &win_w, &win_h);
-        int fx = (win_w > 0) ? (mx * 480 / win_w) : 240;
-        int fy = (win_h > 0) ? (my * 192 / win_h) : 96;
-        bool hit_port = false;
-        if (!g_2d_has_window_mod && g_3d_port_count > 0 && fy >= 160 && fy < 192) {
+        float fx = 0.5f, fy = 0.5f;
+        window_to_picture(mx, my, &fx, &fy);
+        /* The shader zooms around the centre of the picture */
+        fx = (fx - 0.5f) / g_zoom_2d + 0.5f;
+        fy = (fy - 0.5f) / g_zoom_2d + 0.5f;
+        gx = clamp_int((int)floorf(fx * MAP2D_W), 0, MAP2D_W - 1);
+        gy = clamp_int((int)floorf(fy * MAP2D_H), 0, MAP2D_H - 1);
+        if (!g_2d_has_window_mod && gy >= MAP2D_H - 43) {
             for (int idx = 0; idx < g_3d_port_count; idx++) {
-                int px0 = g_2d_port_x0 + idx * 27;
-                if (fx >= px0 && fx < px0 + 22) {
-                    gx = 4 + g_3d_port_slots[idx] * 28 + 17;
-                    gy = 215;
-                    hit_port = true;
-                    break;
-                }
+                int px0 = g_2d_port_x0 + idx * 42;
+                if (gx < px0 || gx >= px0 + 34) continue;
+                g_on_portrait = true;
+                g_portrait_mx = gx;
+                g_portrait_my = gy;
+                gx = 4 + g_3d_port_slots[idx] * 28 + 17;
+                gy = 215;
+                break;
             }
         }
-        if (!hit_port) {
-            gx = fx;
-            gy = fy;
-        }
     } else if (g_dst_rect.w > 0 && g_dst_rect.h > 0) {
-        /* Scale mouse coords from SDL logical window space to Vulkan drawable pixels (for 4K / HiDPI) */
-        int win_w = 0, win_h = 0, draw_w = 0, draw_h = 0;
-        SDL_GetWindowSize(g_window, &win_w, &win_h);
-        vk_renderer_get_drawable_size(&draw_w, &draw_h);
-        int dmx = (win_w > 0 && draw_w > 0) ? (mx * draw_w / win_w) : mx;
-        int dmy = (win_h > 0 && draw_h > 0) ? (my * draw_h / win_h) : my;
-        int src_w = g_ui_crop_360 ? 360 : g_fb_w;
-        int src_h = g_ui_crop_360 ? 240 : g_fb_h;
-        gx = (dmx - g_dst_rect.x) * src_w / g_dst_rect.w;
-        gy = (dmy - g_dst_rect.y) * src_h / g_dst_rect.h;
+        float fx = 0.5f, fy = 0.5f;
+        window_to_picture(mx, my, &fx, &fy);
+        gx = (int)floorf(fx * (float)(g_ui_crop_360 ? 360 : g_fb_w));
+        gy = (int)floorf(fy * (float)(g_ui_crop_360 ? 240 : g_fb_h));
         if (g_ui_crop_360) {
             if (gx >= 360) gx = 359;
             if (gy >= 240) gy = 239;

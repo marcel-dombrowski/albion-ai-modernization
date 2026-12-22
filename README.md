@@ -13,7 +13,7 @@ A native 64-bit Linux port and modernization of Blue Byte's 1995 RPG **Albion (v
   - Reconstructs Albion's 3D world (floors, ceilings, walls, horizontal/upright objects, NPCs, sky panorama, and animated shade-table water/fountains) directly from live guest memory at native display resolution with 16× anisotropic filtering, full ±85° vertical pitch, and sky-matched atmospheric fog.
   - Instant live toggle (**`` ` `` (Backtick)** / **`F10`** / Xbox **`RT`**) between **Modern Vulkan HD** and **Original 1995 Albion** at any time.
 - **Modernized 2D Exploration & 4K UI**:
-  - True 16:9 widescreen (`480×192` borderless viewport at 8:9 CRT PAR) with transparent floating party portraits, slim health bars, optional live minimap, mouse-wheel zoom (`1.0x–1.8x`), 2D `WASD` movement, and subtle atmospheric bloom.
+  - True 16:9 widescreen (`480×240` borderless viewport, 30×15 tiles at 8:9 CRT PAR) with transparent floating party portraits, slim health bars, optional live minimap, mouse-wheel zoom (`1.0x–1.8x`), 2D `WASD` movement, and subtle atmospheric bloom.
   - Clean 4:3 centered presentation for all 360×240 modal UI screens (Inventory, Character Sheet, Dialogs, Shops, Combat, Menus) with 4K/HiDPI-accurate mouse mapping.
 - **Display & CRT Shaders (`F2`)**:
   - HD Pixel-Art (`xBR`), Sharp Bilinear, Curved Sony Trinitron (`crt`), Flat PVM (`crt-flat`), SVGA Shadow Mask (`crt-shadow`), Nearest, and Linear—all compiled as embedded Vulkan SPIR-V shaders.

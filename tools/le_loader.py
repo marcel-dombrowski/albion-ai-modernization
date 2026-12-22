@@ -182,8 +182,9 @@ def load_le(path: str) -> LEImage:
                 fixups.append((src_addr, src_type, tgt_obj, tgt_addr))
 
     # --- True 16:9 Widescreen 2D Map Patch (432x240 = 27 tiles wide, stride 24 -> 32) ---
-    # Relocate Mapbuf_2D_over (0x34a19c, [16][24]) -> 0x3D0000 ([16][32], 512B)
-    # Relocate Mapbuf_2D      (0x3482bc, [16][24][8]) -> 0x3D1000 ([16][32][8], 8192B)
+    # Relocate Mapbuf_2D_over (0x34a19c, [16][24]) -> 0x3D0000 ([20][32], 640B)
+    # Relocate Mapbuf_2D      (0x3482bc, [16][24][8]) -> 0x3D1000 ([20][32][8], 10240B)
+    # 20 rows are enough for a view 240 pixels high (src/map2d_view.c): the game uses 16 + 3
     # This is safe for both 4:3 (360x240) and 16:9 (432x240)!
     code_obj = objects[0]
     for src_addr, src_type, tgt_obj, tgt_addr in fixups:
@@ -196,10 +197,10 @@ def load_le(path: str) -> LEImage:
             elif tgt_addr == 0x003482BE:
                 struct.pack_into("<I", code_obj.data, off, 0x003D1002)
 
-    # Update memset sizes: 0x180 -> 0x200 (0x217c47) and 0x1800 -> 0x2000 (0x217c36, 0x218f78)
-    struct.pack_into("<I", code_obj.data, 0x217C48 - code_obj.base, 0x200)
-    struct.pack_into("<I", code_obj.data, 0x217C37 - code_obj.base, 0x2000)
-    struct.pack_into("<I", code_obj.data, 0x218F79 - code_obj.base, 0x2000)
+    # Update memset sizes: 0x180 -> 0x280 (0x217c47) and 0x1800 -> 0x2800 (0x217c36, 0x218f78)
+    struct.pack_into("<I", code_obj.data, 0x217C48 - code_obj.base, 0x280)
+    struct.pack_into("<I", code_obj.data, 0x217C37 - code_obj.base, 0x2800)
+    struct.pack_into("<I", code_obj.data, 0x218F79 - code_obj.base, 0x2800)
 
     # Convert 14 exact `(y << 2) - y` (stride 24) instructions in 2d_map.c to `y << 2` (stride 32)
     stride_sub_addrs = [

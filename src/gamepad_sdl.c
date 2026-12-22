@@ -1,5 +1,6 @@
 #include "albion_addrs.h"
 #include "gamepad_sdl.h"
+#include "map2d_view.h"
 #include "modern_ui.h"
 #include <math.h>
 #include <stdio.h>
@@ -203,11 +204,10 @@ void gamepad_handle_event(CPU *c, const SDL_Event *ev, const GamepadHooks *h) {
                     pulse_key(c, h, 0x01u, 27);
                     break;
                 case SDL_CONTROLLER_BUTTON_Y: /* Open active party member's Inventory / Character Sheet */
-                    if (nslots > 0 && h->send_click) {
+                    if (nslots > 0 && h->click_portrait) {
                         int s = slots[g_active_party_idx % nslots];
-                        int px = 4 + s * 28 + 17, py = 215;
-                        h->send_click(c, px, py, 1u);
-                        h->send_click(c, px, py, 1u);
+                        h->click_portrait(c, s);
+                        h->click_portrait(c, s);
                     }
                     break;
                 case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
@@ -216,7 +216,7 @@ void gamepad_handle_event(CPU *c, const SDL_Event *ev, const GamepadHooks *h) {
                         g_active_party_idx = (g_active_party_idx +
                             (btn == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER ? 1 : (nslots - 1))) % nslots;
                         int s = slots[g_active_party_idx];
-                        if (h->send_click) h->send_click(c, 4 + s * 28 + 17, 215, 1u);
+                        if (h->click_portrait) h->click_portrait(c, s);
                     }
                     break;
                 case SDL_CONTROLLER_BUTTON_BACK:  /* Automap (M) */
@@ -246,7 +246,7 @@ void gamepad_handle_event(CPU *c, const SDL_Event *ev, const GamepadHooks *h) {
         if (h->in_2d_explore) {
             int slots[6], nslots = count_party_slots(c, slots);
             int target_x = h->fb_w / 2 + g_face_dx * 18;
-            int target_y = 96 + g_face_dy * 18;
+            int target_y = map2d_view_height(c) / 2 + g_face_dy * 18;
             switch (btn) {
                 case SDL_CONTROLLER_BUTTON_A: /* Proximity interact (talk/open/use) right in front of player */
                     if (h->send_click) h->send_click(c, target_x, target_y, 2u);
@@ -258,11 +258,10 @@ void gamepad_handle_event(CPU *c, const SDL_Event *ev, const GamepadHooks *h) {
                     pulse_key(c, h, 0x01u, 27);
                     break;
                 case SDL_CONTROLLER_BUTTON_Y: /* Open active character's Inventory / Sheet */
-                    if (nslots > 0 && h->send_click) {
+                    if (nslots > 0 && h->click_portrait) {
                         int s = slots[g_active_party_idx % nslots];
-                        int px = 4 + s * 28 + 17, py = 215;
-                        h->send_click(c, px, py, 1u);
-                        h->send_click(c, px, py, 1u);
+                        h->click_portrait(c, s);
+                        h->click_portrait(c, s);
                     }
                     break;
                 case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
@@ -271,7 +270,7 @@ void gamepad_handle_event(CPU *c, const SDL_Event *ev, const GamepadHooks *h) {
                         g_active_party_idx = (g_active_party_idx +
                             (btn == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER ? 1 : (nslots - 1))) % nslots;
                         int s = slots[g_active_party_idx];
-                        if (h->send_click) h->send_click(c, 4 + s * 28 + 17, 215, 1u);
+                        if (h->click_portrait) h->click_portrait(c, s);
                     }
                     break;
                 case SDL_CONTROLLER_BUTTON_BACK:  /* Automap (M) */

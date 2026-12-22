@@ -92,7 +92,7 @@ void vga_latch_start(void) {
     g_latched_start = ((uint16_t)g_crtc[0x0C] << 8) | g_crtc[0x0D];
 }
 
-const uint8_t *vga_vesa_pixels(CPU *c) {
+uint8_t *vga_vesa_pixels(CPU *c) {
     if (!g_is_vesa) return NULL;
     return g_use_lfb ? (c->mem + LFB_GUEST_ADDR) : g_vesa_fb;
 }

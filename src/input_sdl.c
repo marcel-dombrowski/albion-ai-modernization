@@ -5,6 +5,7 @@
 #include "game_state.h"
 #include "gamepad_sdl.h"
 #include "input_sdl.h"
+#include "map2d_view.h"
 #include "modern_ui.h"
 #include "tts_engine.h"
 #include "vga.h"
@@ -247,7 +248,10 @@ static void pad_move_cursor(CPU *c, int gx, int gy) {
     }
 }
 
-static void pad_send_click(CPU *c, int gx, int gy, uint16_t btn_mask) {
+static bool g_mouse_to_panel = false; /* Mouse events are for a party portrait, not for the map */
+
+static void send_click(CPU *c, int gx, int gy, uint16_t btn_mask) {
+    map2d_route_mouse(c, g_mouse_to_panel);
     pad_move_cursor(c, gx, gy);
     if (!g_mouse_cb_addr) return;
     uint16_t down_cond = (btn_mask & 1u) ? 0x02u : 0x08u;
@@ -256,6 +260,16 @@ static void pad_send_click(CPU *c, int gx, int gy, uint16_t btn_mask) {
     if (down_cond & g_mouse_cb_mask) call_mouse_handler(c, down_cond, btn_mask, gx, gy);
     mouse_set_state(gx, gy, 0u);
     if (up_cond & g_mouse_cb_mask) call_mouse_handler(c, up_cond, 0u, gx, gy);
+}
+
+static void pad_send_click(CPU *c, int gx, int gy, uint16_t btn_mask) {
+    g_mouse_to_panel = false;
+    send_click(c, gx, gy, btn_mask);
+}
+
+static void pad_click_portrait(CPU *c, int slot) {
+    g_mouse_to_panel = true;
+    send_click(c, 4 + slot * 28 + 17, 215, 1u);
 }
 
 static void pad_hud_click(int gx, int gy) {
@@ -494,6 +508,8 @@ static void handle_mouse(CPU *c, const SDL_Event *ev, const InputState *s) {
         video_window_to_game(mx, my, &gx, &gy);
     }
     clamp_to_screen(&gx, &gy);
+    g_mouse_to_panel = video_mouse_on_portrait();
+    map2d_route_mouse(c, g_mouse_to_panel);
 
     hud_set_mouse_pos(gx, gy);
     if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
@@ -535,6 +551,8 @@ void video_poll_events(CPU *c) {
     }
     video_present_if_due(c);
 
+    map2d_route_mouse(c, g_mouse_to_panel); /* the game may have made new mouse areas */
+
     InputState state;
     state.in_3d_explore = is_in_3d_explore(c);
     state.captured = update_mouse_capture(c, state.in_3d_explore);
@@ -551,6 +569,7 @@ void video_poll_events(CPU *c) {
         .apply_3d_pitch = camera3d_pitch,
         .send_key = pad_send_key,
         .send_click = pad_send_click,
+        .click_portrait = pad_click_portrait,
         .move_cursor = pad_move_cursor,
         .toggle_classic_gfx = video_toggle_classic_gfx,
         .hud_click = pad_hud_click

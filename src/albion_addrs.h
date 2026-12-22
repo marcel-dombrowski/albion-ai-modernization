@@ -40,6 +40,11 @@
 #define G_MOUSE_MAX_X                 0x00383620u
 #define G_MOUSE_HIDDEN                0x0038369Au  /* Hide counter; the cursor is drawn when it is 0 */
 
+/* Mouse areas */
+#define G_MOUSE_AREA_NODES            0x00379280u  /* Node pointers by id */
+#define G_MAP2D_AREA_ID               0x003479AEu
+#define G_PANEL_AREA_ID               0x003530E8u  /* mouse area of the panel; the portraits and buttons are inside */
+
 /* Party and map */
 #define G_MAP_NR                      0x00353B32u  /* PARTY_DATA.Map_nr */
 #define G_PARTY_X                     0x00353B34u  /* PARTY_DATA.X */
@@ -53,6 +58,12 @@
 #define G_SCROLL_Y                    0x0034A35Au
 #define G_MAP_WINDOW_X                0x0034A44Au  /* First visible 2D map tile */
 #define G_MAP_WINDOW_Y                0x0034A44Cu
+#define G_MAP2D_VIEW_W                0x0034A446u  /* Size of the 2D map view in pixels */
+#define G_MAP2D_VIEW_H                0x0034A448u
+#define G_MAP2D_MAP_TILES_W           0x0034799Au  /* Width of the whole map in tiles */
+#define G_MAP2D_VIEW_ROWS             0x0034A444u  /* Tile rows needed for it: (height + 31) / 16 */
+#define G_MAP2D_SURFACE               0x0034A334u  /* The scroll buffer that the 2D map is drawn into */
+#define G_MAP2D_SCRIPT_CAMERA         0x00334D3Cu  /* Not 0 while a script moves the 2D view */
 #define G_VNPC_TYPE                   0x00359C5Cu  /* Live NPC records, 128 bytes each */
 #define G_VNPC_TRIGGERS               0x00359C69u
 #define G_VNPC_EVENT                  0x00359C6Bu
@@ -96,6 +107,8 @@
 #define G_OBJECT_COUNT                0x003511CAu
 
 /* Functions */
+#define FN_MAP2D_ALLOC_VIEW           0x00217C31u  /* Allocates the scroll buffer and centres the view on the party */
+#define FN_FREE_SCROLL_BUFFER         0x0026C786u  /* EAX = scroll buffer */
 #define FN_SAVE_GAME_STATE            0x00224842u  /* EAX = slot, EDX = name */
 #define FN_GET_EVENT_TRIGGERS         0x00231EBDu  /* EAX = x, EDX = y, EBX = 0xFFFF */
 #define FN_SEARCH_2D_NPC              0x00242593u  /* EAX = x, EDX = y */
@@ -106,6 +119,24 @@
 #define HOOK_MAIN_LOOP                0x00210DE5u  /* Top of the outer game loop, a safe point to call into the game */
 #define HOOK_DUPLICATE_SYSTEM_TEXT    0x00243E9Du  /* Parsing SYSTEXTS, number already used. [EBP-0xC] = number */
 #define HOOK_INIT_SCREEN_LAYOUT       0x002112DCu
+#define HOOK_MAP2D_INIT               0x00213399u  /* The 2D map view size was just set */
+#define HOOK_MAP2D_UPDATE             0x00217D10u  /* Scrolls and redraws the 2D map */
+#define HOOK_MAP2D_TO_SCREEN          0x0026CF2Bu  /* ESI = scroll buffer, EAX = rows to show, EDI = x */
+#define HOOK_MAP2D_TO_SCREEN_END      0x0026CF50u  /* after that copy */
+#define HOOK_SURFACE_TO_SCREEN_CLIP   0x00287DB3u  /* EDX = right limit for the surface at [EBP-0x4C] */
+#define HOOK_MAP2D_TO_BUFFER          0x0026D0AAu  /* EAX = scroll buffer, EDX = rows to copy, EBX = x */
+/* Places that use positions in the 2D map view as screen positions, or the reverse. They differ
+   when a map narrower than the screen is shown in the middle. */
+#define HOOK_MAP2D_MOUSE_AREA         0x0021365Bu  /* EBX = x of the new mouse area */
+#define HOOK_MAP2D_MOUSE_DIRECTION    0x002141F6u  /* EAX = mouse x, to a walking direction */
+#define HOOK_MAP2D_MARK_TILE          0x00213F33u  /* EAX = mouse x, to the tile to mark */
+#define HOOK_MAP2D_MARK_DRAW          0x00213FDBu  /* [EBP-8] = x of the tile frame */
+#define HOOK_MAP2D_FULL_RECT          0x00213B49u  /* [EBP-8] = rectangle for the mouse */
+#define HOOK_MAP2D_PARTY_RECT         0x00214196u  /* [EBP-0x18] = rectangle for the mouse */
+#define HOOK_MAP2D_TILE_POS           0x0021458Du  /* [EBP-0x14] = x of a map tile */
+#define HOOK_MAP2D_ANIM_CLIP_A        0x0026C2F9u  /* EDX = right edge for animations */
+#define HOOK_MAP2D_ANIM_CLIP_B        0x0026C321u
+#define HOOK_MAP2D_ANIM_SPRITES       0x002183F5u  /* ECX = scroll x, for sprites in front of them */
 #define HOOK_MAIN_MENU                0x0023374Du
 #define HOOK_DRAW_MAIN_MENU           0x00233868u  /* Draws the stone background and title picture */
 #define HOOK_OPTIONS_OPEN             0x00233DFDu
