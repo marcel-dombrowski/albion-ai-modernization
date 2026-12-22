@@ -28,7 +28,6 @@ static int      g_mouse_min_x = 0, g_mouse_max_x = 359;
 static int      g_mouse_min_y = 0, g_mouse_max_y = 239;
 static uint16_t g_mouse_buttons = 0;
 static int      g_mouse_mickey_x = 0, g_mouse_mickey_y = 0;
-static int32_t  g_mouse_total_mx = 0, g_mouse_total_my = 0;
 static uint32_t g_mouse_cb_addr = 0;
 static uint16_t g_mouse_cb_mask = 0;
 
@@ -40,6 +39,13 @@ static bool     g_strafe_a_held = false;
 static bool     g_strafe_d_held = false;
 static float    g_yaw_accum = 0.0f;
 static float    g_pitch_accum = 0.0f;
+static bool     g_settling = false;                 /* The mouse was released, its pointer is not in place yet */
+static uint32_t g_release_ms, g_pointer_ms;         /* When that was, and when the pointer was last put */
+static int      g_pointer_x = -1, g_pointer_y = -1; /* somewhere in the window */
+
+/* Until the game has drawn its menu or screen, the place for the pointer can change */
+#define POINTER_SETTLE_MS     100u /* It is final when it was the same for this long */
+#define POINTER_SETTLE_MAX_MS 500u
 
 typedef struct InputState {
     bool in_3d_explore;
@@ -53,10 +59,10 @@ void input_reset(void) {
     g_mouse_y = 120;
     g_mouse_buttons = 0;
     g_mouse_mickey_x = g_mouse_mickey_y = 0;
-    g_mouse_total_mx = g_mouse_total_my = 0;
     g_mouse_cb_addr = 0;
     g_mouse_cb_mask = 0;
     g_captured = false;
+    g_settling = false;
     g_mmb_mouselook = false;
     g_strafe_a_held = g_strafe_d_held = false;
 }
@@ -218,11 +224,11 @@ static void sync_guest_mouse(CPU *c, int x, int y) {
     mem_w32(c, G_MOUSE_Y, (uint32_t)y);
 }
 
+/* The game's callback adds the mouse movement that it gets to its position, but not while its cursor is
+   hidden, as it is during mouselook. So it gets the new position, and no movement. */
 static void call_mouse_handler(CPU *c, uint16_t cond, uint16_t buttons, int gx, int gy) {
-    cpu_invoke_far_cb(c, g_mouse_cb_addr, (uint32_t)cond, (uint32_t)buttons,
-                      (uint32_t)gx, (uint32_t)gy,
-                      (uint32_t)(uint16_t)(int16_t)g_mouse_total_mx,
-                      (uint32_t)(uint16_t)(int16_t)g_mouse_total_my);
+    sync_guest_mouse(c, gx, gy);
+    cpu_invoke_far_cb(c, g_mouse_cb_addr, (uint32_t)cond, (uint32_t)buttons, (uint32_t)gx, (uint32_t)gy, 0u, 0u);
 }
 
 static void pad_send_key(CPU *c, uint8_t sc, uint8_t ascii, bool down) {
@@ -238,13 +244,9 @@ static void pad_send_key(CPU *c, uint8_t sc, uint8_t ascii, bool down) {
 
 static void pad_move_cursor(CPU *c, int gx, int gy) {
     clamp_to_screen(&gx, &gy);
-    int dx = gx - g_mouse_x, dy = gy - g_mouse_y;
-    g_mouse_total_mx += dx;
-    g_mouse_total_my += dy;
     mouse_set_state(gx, gy, g_mouse_buttons);
     hud_set_mouse_pos(gx, gy);
     if (g_mouse_cb_addr && (0x01u & g_mouse_cb_mask)) {
-        sync_guest_mouse(c, gx - dx, gy - dy);
         call_mouse_handler(c, 0x01u, g_mouse_buttons, gx, gy);
     }
 }
@@ -288,6 +290,20 @@ static void clean_exit_now(CPU *c) {
     exit(0);
 }
 
+/* SDL puts the pointer back to where it was before mouselook. Put it on the game's cursor instead. */
+static void place_released_pointer(CPU *c) {
+    uint32_t now = SDL_GetTicks();
+    int x = 0, y = 0;
+    if (!g_settling || !video_game_to_window((int16_t)mem_r16(c, G_MOUSE_X), (int16_t)mem_r16(c, G_MOUSE_Y), &x, &y)) return;
+    if (abs(x - g_pointer_x) > 1 || abs(y - g_pointer_y) > 1) {
+        g_pointer_x = x;
+        g_pointer_y = y;
+        g_pointer_ms = now;
+    }
+    SDL_WarpMouseInWindow(video_window(), x, y);
+    if (now - g_pointer_ms > POINTER_SETTLE_MS || now - g_release_ms > POINTER_SETTLE_MAX_MS) g_settling = false;
+}
+
 /* Returns whether the mouse is captured */
 static bool update_mouse_capture(CPU *c, bool in_3d_explore) {
     const VideoConfig *cfg = video_config();
@@ -303,14 +319,26 @@ static bool update_mouse_capture(CPU *c, bool in_3d_explore) {
         mem_w16(c, G_MOUSE_HIDDEN, want_capture ? 100u : 0u);
         g_yaw_accum = 0.0f;
         g_pitch_accum = 0.0f;
+        if (want_capture) {
+            /* What the mouse did before must not turn the camera */
+            SDL_PumpEvents();
+            SDL_FlushEvent(SDL_MOUSEMOTION);
+        } else {
+            g_release_ms = SDL_GetTicks();
+            g_pointer_x = g_pointer_y = -1;
+        }
+        g_settling = !want_capture;
     }
     if (want_capture) {
         /* Keep Albion's internal mouse coords inside the 3D viewport (center) so Customkeys_3D
            receives WASD/arrow keyboard events, while keeping the software cursor hidden. */
         mem_w16(c, G_MOUSE_HIDDEN, 100u);
-        mem_w32(c, G_MOUSE_X, (uint32_t)(g_fb_w / 2));
-        mem_w32(c, G_MOUSE_Y, 96u);
+        g_mouse_x = g_fb_w / 2;
+        g_mouse_y = 96;
+        mem_w32(c, G_MOUSE_X, (uint32_t)g_mouse_x);
+        mem_w32(c, G_MOUSE_Y, (uint32_t)g_mouse_y);
     }
+    place_released_pointer(c);
     return want_capture;
 }
 
@@ -491,6 +519,7 @@ static void handle_mouse(CPU *c, const SDL_Event *ev, const InputState *s) {
         }
         return;
     }
+    if (g_settling && ev->type == SDL_MOUSEMOTION) return; /* The pointer is not in place yet */
     int mx, my;
     Uint32 b = SDL_GetMouseState(&mx, &my);
     uint16_t dos_b = 0;
@@ -504,9 +533,9 @@ static void handle_mouse(CPU *c, const SDL_Event *ev, const InputState *s) {
         gx = g_fb_w / 2;
         gy = 96;
     } else {
-        gx = g_mouse_x;
-        gy = g_mouse_y;
-        video_window_to_game(mx, my, &gx, &gy);
+        gx = g_settling ? (int16_t)mem_r16(c, G_MOUSE_X) : g_mouse_x;
+        gy = g_settling ? (int16_t)mem_r16(c, G_MOUSE_Y) : g_mouse_y;
+        if (!g_settling) video_window_to_game(mx, my, &gx, &gy);
     }
     clamp_to_screen(&gx, &gy);
     g_mouse_to_panel = video_mouse_on_portrait();
@@ -533,12 +562,9 @@ static void handle_mouse(CPU *c, const SDL_Event *ev, const InputState *s) {
     if ((dos_b & 4u) && !(g_mouse_buttons & 4u)) cond |= 0x20u;
     if (!(dos_b & 4u) && (g_mouse_buttons & 4u)) cond |= 0x40u;
 
-    g_mouse_total_mx += dx;
-    g_mouse_total_my += dy;
     mouse_set_state(gx, gy, dos_b);
 
     if (g_mouse_cb_addr && (cond & g_mouse_cb_mask)) {
-        sync_guest_mouse(c, gx - dx, gy - dy);
         call_mouse_handler(c, cond, dos_b, gx, gy);
     }
 }

@@ -505,7 +505,7 @@ static int         g_window_mx, g_window_my;           /* mouse on the game's sc
 static int         g_window_sent_mx, g_window_sent_my; /* what the game got for it */
 
 void video_window_opens_at(int gx, int gy) {
-    if (g_3d_window_view) return; /* A submenu stays with its menu */
+    if (g_3d_window_view && window3d_is_menu()) return; /* A submenu stays with its menu */
     if (g_last_3d_mouse.set && g_last_3d_mouse.gx == gx && g_last_3d_mouse.gy == gy) {
         g_menu_origin = g_last_3d_mouse;
         return;
@@ -760,6 +760,35 @@ static void window_to_picture(int mx, int my, float *fx, float *fy) {
     /* + 0.5: the middle of the pixel that the mouse is on */
     *fx = (((float)mx + 0.5f) * (float)draw_w / (float)win_w - (float)g_dst_rect.x) / (float)g_dst_rect.w;
     *fy = (((float)my + 0.5f) * (float)draw_h / (float)win_h - (float)g_dst_rect.y) / (float)g_dst_rect.h;
+}
+
+bool video_game_to_window(int gx, int gy, int *mx, int *my) {
+    int win_w = 0, win_h = 0, draw_w = 0, draw_h = 0;
+    if (!g_window) return false;
+    SDL_GetWindowSize(g_window, &win_w, &win_h);
+    vk_renderer_get_drawable_size(&draw_w, &draw_h);
+    if (win_w <= 0 || win_h <= 0 || draw_w <= 0 || draw_h <= 0 || g_dst_rect.w <= 0 || g_dst_rect.h <= 0) return false;
+    float x = (float)gx + 0.5f, y = (float)gy + 0.5f; /* to a position in drawable pixels */
+    if (g_3d_fullscreen_view) {
+        x = (x - 60.0f) / 360.0f * (float)draw_w;
+        y = y / 192.0f * (float)draw_h;
+    } else if (g_3d_window_view) {
+        x = g_window_place.ox + x * g_window_place.sx;
+        y = g_window_place.oy + y * g_window_place.sy;
+    } else {
+        float w = g_ui_crop_360 ? 360.0f : (float)g_fb_w, h = g_ui_crop_360 ? 240.0f : (float)g_fb_h;
+        float zoom = 1.0f;
+        if (g_2d_fullscreen_view) {
+            w = (float)MAP2D_W;
+            h = (float)MAP2D_H;
+            zoom = g_zoom_2d;
+        }
+        x = (float)g_dst_rect.x + ((x / w - 0.5f) * zoom + 0.5f) * (float)g_dst_rect.w;
+        y = (float)g_dst_rect.y + ((y / h - 0.5f) * zoom + 0.5f) * (float)g_dst_rect.h;
+    }
+    *mx = clamp_int((int)(x * (float)win_w / (float)draw_w), 0, win_w - 1);
+    *my = clamp_int((int)(y * (float)win_h / (float)draw_h), 0, win_h - 1);
+    return true;
 }
 
 bool video_mouse_on_portrait(void) { return g_on_portrait; }

@@ -16,6 +16,9 @@ void video_present_if_due(CPU *c);
    *gx and *gy keep their values if nothing is on screen yet. */
 void video_window_to_game(int mx, int my, int *gx, int *gy);
 
+/* The other way round: where the window shows this position of the game's screen. False if it is unknown. */
+bool video_game_to_window(int gx, int gy, int *mx, int *my);
+
 /* Call when the game opens a pop-up menu for a click at (gx, gy) of its screen */
 void video_window_opens_at(int gx, int gy);
 
