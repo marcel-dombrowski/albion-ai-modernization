@@ -16,6 +16,9 @@ void video_present_if_due(CPU *c);
    *gx and *gy keep their values if nothing is on screen yet. */
 void video_window_to_game(int mx, int my, int *gx, int *gy);
 
+/* Call when the game opens a pop-up menu for a click at (gx, gy) of its screen */
+void video_window_opens_at(int gx, int gy);
+
 /* The view that our own 3D renderer shows. False if it shows none. */
 bool video_3d_view(View3D *out);
 

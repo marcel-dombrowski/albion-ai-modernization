@@ -72,6 +72,7 @@ static uint32_t         g_frame = 0;
 static VkDescriptorSetLayout g_dsl = VK_NULL_HANDLE;
 static VkDescriptorPool      g_dpool = VK_NULL_HANDLE;
 static VkDescriptorSet       g_ds_2d = VK_NULL_HANDLE;
+static VkDescriptorSet       g_ds_windows = VK_NULL_HANDLE;
 static VkDescriptorSet       g_ds_3d = VK_NULL_HANDLE;
 static VkDescriptorSetLayout g_dsl_3d = VK_NULL_HANDLE;
 static VkSampler             g_samp_linear = VK_NULL_HANDLE;
@@ -84,6 +85,7 @@ static VkPipeline       g_pipe_overlay = VK_NULL_HANDLE;
 static VkPipeline       g_pipe_3d = VK_NULL_HANDLE;
 
 static VkDynTex         g_tex_2d;
+static VkDynTex         g_tex_windows; /* the game's windows over the 3D view */
 static VkImage          g_atlas_img, g_palette_img;
 static VkDeviceMemory   g_atlas_mem, g_palette_mem;
 static VkImageView      g_atlas_view, g_palette_view;
@@ -642,18 +644,19 @@ bool vk_renderer_init(SDL_Window *win) {
     dslci.bindingCount = 2;
     vkCreateDescriptorSetLayout(g_dev, &dslci, NULL, &g_dsl_3d);
 
-    VkDescriptorPoolSize dps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 };
+    VkDescriptorPoolSize dps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 };
     VkDescriptorPoolCreateInfo dpci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-    dpci.maxSets = 2; dpci.poolSizeCount = 1; dpci.pPoolSizes = &dps;
+    dpci.maxSets = 3; dpci.poolSizeCount = 1; dpci.pPoolSizes = &dps;
     vkCreateDescriptorPool(g_dev, &dpci, NULL, &g_dpool);
 
-    VkDescriptorSetLayout dsls[2] = { g_dsl, g_dsl_3d };
-    VkDescriptorSet dsets[2];
+    VkDescriptorSetLayout dsls[3] = { g_dsl, g_dsl_3d, g_dsl };
+    VkDescriptorSet dsets[3];
     VkDescriptorSetAllocateInfo dsai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
-    dsai.descriptorPool = g_dpool; dsai.descriptorSetCount = 2; dsai.pSetLayouts = dsls;
+    dsai.descriptorPool = g_dpool; dsai.descriptorSetCount = 3; dsai.pSetLayouts = dsls;
     vkAllocateDescriptorSets(g_dev, &dsai, dsets);
     g_ds_2d = dsets[0];
     g_ds_3d = dsets[1];
+    g_ds_windows = dsets[2];
 
     VkSamplerCreateInfo spci = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
     spci.magFilter = VK_FILTER_LINEAR; spci.minFilter = VK_FILTER_LINEAR;
@@ -687,6 +690,7 @@ void vk_renderer_shutdown(void) {
     g_ready = false;
     vkDeviceWaitIdle(g_dev);
     destroy_dyntex(&g_tex_2d);
+    destroy_dyntex(&g_tex_windows);
     for (int i = 0; i <= MAX_FRAMES_IN_FLIGHT; i++) {
         vkDestroyBuffer(g_dev, g_frame3d[i].buf, NULL);
         vkFreeMemory(g_dev, g_frame3d[i].mem, NULL);
@@ -875,14 +879,29 @@ static void cmd_draw_3d(VkCommandBuffer cb, const Frame3D *f, const VkScene3D *s
     vkCmdDraw(cb, scene->vert_count < MAX_3D_VERTS ? scene->vert_count : MAX_3D_VERTS, 1, 0, 0);
 }
 
+static void cmd_draw_windows(VkCommandBuffer cb, const VkWindowLayer *win) {
+    const float out_w = (float)g_extent.width, out_h = (float)g_extent.height;
+    const Push2D pc = {
+        .rect = { win->x0 / out_w * 2.0f - 1.0f, win->y0 / out_h * 2.0f - 1.0f,
+                  win->x1 / out_w * 2.0f - 1.0f, win->y1 / out_h * 2.0f - 1.0f },
+        .params0 = { (float)win->w, (float)win->h, out_w, out_h },
+        .params1 = { (float)win->filter, 0.0f, 1.0f, 0.0f }, /* the last one: not the HUD */
+    };
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipe_overlay);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pl_2d, 0, 1, &g_ds_windows, 0, NULL);
+    vkCmdPushConstants(cb, g_pl_2d, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+    vkCmdDraw(cb, 4, 1, 0, 0);
+}
+
 void vk_renderer_present_3d(const VkScene3D *scene,
                             const uint32_t *hud_argb, int hud_w, int hud_h,
-                            const VkPresentParams *p) {
+                            const VkWindowLayer *windows, const VkPresentParams *p) {
     if (!g_ready || !scene) return;
     note_atlas_changes(scene);
     if (hud_argb && hud_w > 0 && hud_h > 0) {
         ensure_dyntex(&g_tex_2d, hud_w, hud_h, g_ds_2d, g_samp_linear);
     }
+    if (windows && !ensure_dyntex(&g_tex_windows, windows->w, windows->h, g_ds_windows, g_samp_nearest)) windows = NULL;
 
     uint32_t img_idx = 0;
     VkCommandBuffer cb = VK_NULL_HANDLE;
@@ -891,6 +910,7 @@ void vk_renderer_present_3d(const VkScene3D *scene,
     if (hud_argb && g_tex_2d.valid) {
         cmd_upload_dyntex(cb, &g_tex_2d, hud_argb);
     }
+    if (windows) cmd_upload_dyntex(cb, &g_tex_windows, windows->argb);
 
     Frame3D *f = &g_frame3d[g_frame];
     cmd_upload_3d(cb, f, scene);
@@ -922,6 +942,7 @@ void vk_renderer_present_3d(const VkScene3D *scene,
         vkCmdPushConstants(cb, g_pl_2d, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc2), &pc2);
         vkCmdDraw(cb, 4, 1, 0, 0);
     }
+    if (windows) cmd_draw_windows(cb, windows);
 
     vkCmdEndRenderPass(cb);
     end_frame(img_idx, cb);

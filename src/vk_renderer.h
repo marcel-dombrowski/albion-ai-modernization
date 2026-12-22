@@ -35,6 +35,14 @@ typedef struct {
     const uint32_t *palette;   /* VK3D_PALETTE_W x VK3D_PALETTE_H, BGRA, premultiplied alpha */
 } VkScene3D;
 
+/* The game's windows over the 3D view: ARGB with straight alpha, w x h, at x0..x1, y0..y1 of the output */
+typedef struct {
+    const uint32_t *argb;
+    int   w, h;
+    float x0, y0, x1, y1;
+    int   filter;              /* 0 = nearest, 1 = linear, 2 = sharp */
+} VkWindowLayer;
+
 bool vk_renderer_init(SDL_Window *win);
 void vk_renderer_shutdown(void);
 void vk_renderer_get_drawable_size(int *w, int *h);
@@ -44,10 +52,11 @@ void vk_renderer_present_2d(const uint32_t *argb, int tex_w, int tex_h,
                             int dst_x, int dst_y, int dst_w, int dst_h,
                             int filter_mode, const VkPresentParams *p);
 
-/* Render native-resolution 3D world + transparent HUD/portrait overlay in one Vulkan pass */
+/* Render native-resolution 3D world + transparent HUD/portrait overlay in one Vulkan pass.
+   windows may be NULL. */
 void vk_renderer_present_3d(const VkScene3D *scene,
                             const uint32_t *hud_argb, int hud_w, int hud_h,
-                            const VkPresentParams *p);
+                            const VkWindowLayer *windows, const VkPresentParams *p);
 
 /* Render only the 3D world into memory (BGRA bytes, w x h pixels), for comparisons */
 bool vk_renderer_render_3d_offscreen(const VkScene3D *scene, int w, int h, uint32_t *out);

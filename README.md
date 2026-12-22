@@ -11,7 +11,7 @@ A native 64-bit Linux port and modernization of Blue Byte's 1995 RPG **Albion (v
 - **Native 64-bit Linux Binary**: Static x86-32 LE-to-C99 recompiler (`tools/le_loader.py`, `tools/x86_lifter.py`) + flat-memory runtime, DOS/DPMI/MSCDEX layer, and direct MODE2/2352 `game.gog` ISO9660 reader (no DOSBox required).
 - **Native-Resolution Vulkan 3D Renderer (1080p / 1440p / 4K)**:
   - Reconstructs Albion's 3D world (floors, ceilings, walls, horizontal/upright objects, NPCs, sky panorama, and animated shade-table water/fountains) directly from live guest memory at native display resolution. Places, sizes, pictures, animations, brightness, fog and painting order follow the original renderer's own rules; looking up and down reaches ±85°.
-  - **3D view**: `WIDE` (default, 48° high and 82° wide at 16:9) or `ORIGINAL`, the narrower field of view of 1995 (25° high). Change it at any time under `MODERN` → `3D VIEW`, with `--3d-view wide|original`, or with `wide_3d=1|0` in `config.ini`. Clicks hit what is shown in both.
+  - **3D view**: `WIDE` (default, 48° high and 82° wide at 16:9) or `ORIGINAL`, the narrower field of view of 1995 (25° high). Change it at any time under `MODERN` → `3D VIEW`, with `--3d-view wide|original`, or with `wide_3d=1|0` in `config.ini`. Clicks hit what is shown in both. In the `WIDE` view, pop-up menus, message windows and questions open over the native view without changing it.
   - Instant live toggle (**`` ` `` (Backtick)** / **`F10`** / Xbox **`RT`**) between **Modern Vulkan HD** and **Original 1995 Albion** at any time.
 - **Modernized 2D Exploration & 4K UI**:
   - True 16:9 widescreen (`480×240` borderless viewport, 30×15 tiles at 8:9 CRT PAR) with transparent floating party portraits, slim health bars, optional live minimap, mouse-wheel zoom (`1.0x–1.8x`), 2D `WASD` movement, and subtle atmospheric bloom.
@@ -106,6 +106,7 @@ After changing anything in `tools/` or adding a `HOOK_*` address, run `./install
 | `src/input_sdl.*`, `src/gamepad_sdl.*` | Keyboard, mouse, hotkeys, and controller |
 | `src/video_sdl.*`, `src/vk_renderer.*`, `src/albion_3d_scene.*` | Window, presentation, and Vulkan rendering |
 | `src/view3d_pick.*` | Finds what a click in the 3D view hits, in the field of view shown |
+| `src/window3d_view.*` | Takes the game's pop-up menus and message windows out of its screen, to show them over the 3D view |
 | `src/modern_ui.*` | HUD, options, and overlays |
 | `src/audio_sdl.*`, `src/tts_engine.*` | Sound, music, and speech |
 

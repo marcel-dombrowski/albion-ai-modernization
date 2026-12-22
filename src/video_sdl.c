@@ -11,6 +11,7 @@
 #include "video_sdl.h"
 #include "view3d_pick.h"
 #include "vk_renderer.h"
+#include "window3d_view.h"
 #include <SDL.h>
 #include <math.h>
 #include <stdio.h>
@@ -463,9 +464,9 @@ const uint32_t *video_compose_2d_view(CPU *c, bool has_window) {
         if (g_vcfg.minimap_2d) draw_2d_minimap(c, g_2d_full_buf, MAP2D_W, MAP2D_H);
     }
     if (g_on_portrait && mem_r16(c, G_MOUSE_Y) == 215u) {
-        map2d_draw_cursor(c, g_2d_full_buf, g_portrait_mx, g_portrait_my, 0);
+        map2d_draw_cursor(c, g_2d_full_buf, MAP2D_W, MAP2D_H, g_portrait_mx, g_portrait_my, 0);
     } else {
-        map2d_draw_cursor(c, g_2d_full_buf, (int16_t)mem_r16(c, G_MOUSE_X), (int16_t)mem_r16(c, G_MOUSE_Y),
+        map2d_draw_cursor(c, g_2d_full_buf, MAP2D_W, MAP2D_H, (int16_t)mem_r16(c, G_MOUSE_X), (int16_t)mem_r16(c, G_MOUSE_Y),
                           MAP2D_PANEL_Y);
     }
     return g_2d_full_buf;
@@ -485,6 +486,78 @@ bool video_3d_view(View3D *out) {
     int win_w = 0, win_h = 0;
     vk_renderer_get_drawable_size(&win_w, &win_h);
     *out = make_3d_view(win_w, win_h);
+    return true;
+}
+
+/* The game's windows over our wide 3D view. A menu opens where the mouse is on our picture, which is not
+   where the game's own screen has that position. */
+typedef struct {
+    bool  set;
+    int   gx, gy;   /* position on the game's screen */
+    float fx, fy;   /* the same position in our 3D view, 0..1 */
+} ViewPoint;
+
+static bool        g_3d_window_view = false;
+static WindowPlace g_window_place;
+static ViewPoint   g_last_3d_mouse;   /* the last mouse position in the 3D view */
+static ViewPoint   g_menu_origin;     /* the click that opened the menu */
+static int         g_window_mx, g_window_my;           /* mouse on the game's screen, may be outside */
+static int         g_window_sent_mx, g_window_sent_my; /* what the game got for it */
+
+void video_window_opens_at(int gx, int gy) {
+    if (g_3d_window_view) return; /* A submenu stays with its menu */
+    if (g_last_3d_mouse.set && g_last_3d_mouse.gx == gx && g_last_3d_mouse.gy == gy) {
+        g_menu_origin = g_last_3d_mouse;
+        return;
+    }
+    g_menu_origin = (ViewPoint){ true, gx, gy, ((float)gx - 59.5f) / 360.0f, ((float)gy + 0.5f) / 192.0f };
+    if (gy < 192) return;
+    for (int idx = 0; idx < g_3d_port_count; idx++) {
+        if (gx < 4 + g_3d_port_slots[idx] * 28 || gx >= 32 + g_3d_port_slots[idx] * 28) continue;
+        g_menu_origin.fx = (float)(g_3d_port_x0 + idx * 42 + 17) / 640.0f;
+        g_menu_origin.fy = 337.0f / 360.0f;
+    }
+}
+
+static WindowPlace place_windows(int win_w, int win_h) {
+    WindowPlace p = {
+        .ox = (float)g_dst_rect.x, .oy = (float)g_dst_rect.y,
+        .sx = (float)g_dst_rect.w / 480.0f, .sy = (float)g_dst_rect.h / 240.0f,
+    };
+    if (g_menu_origin.set && window3d_is_menu()) {
+        p.ox = g_menu_origin.fx * (float)win_w - ((float)g_menu_origin.gx + 0.5f) * p.sx;
+        p.oy = g_menu_origin.fy * (float)win_h - ((float)g_menu_origin.gy + 0.5f) * p.sy;
+    }
+    window3d_keep_inside(&p, win_w, win_h);
+    return p;
+}
+
+static bool compose_windows(CPU *c, int win_w, int win_h, VkWindowLayer *out) {
+    g_window_place = place_windows(win_w, win_h);
+    int mx = (int16_t)mem_r16(c, G_MOUSE_X), my = (int16_t)mem_r16(c, G_MOUSE_Y);
+    if (mx == g_window_sent_mx && my == g_window_sent_my) {
+        mx = g_window_mx;
+        my = g_window_my;
+    }
+    WindowLayer l;
+    if (!window3d_compose(c, &g_window_place, win_w, win_h, mx, my, &l)) return false;
+    int filter = g_vcfg.filter_mode < 2 ? g_vcfg.filter_mode : 2;
+    *out = (VkWindowLayer){ l.argb, l.w, l.h, l.x, l.y, l.x + (float)l.w * l.sx, l.y + (float)l.h * l.sy, filter };
+    return true;
+}
+
+/* The native 3D view with the HUD, and the game's windows if there are any */
+static bool present_native_3d(CPU *c, int win_w, int win_h, bool with_windows, const VkPresentParams *vp) {
+    const View3D view = make_3d_view(win_w, win_h);
+    VkScene3D scene;
+    VkWindowLayer windows;
+    if (!albion_3d_build_scene(c, g_palette, &view, &scene)) return false;
+    if (with_windows && !compose_windows(c, win_w, win_h, &windows)) return false;
+    memset(g_3d_hud_buf, 0, sizeof(g_3d_hud_buf));
+    render_floating_portraits(c, g_3d_hud_buf, 640, 360, &g_3d_port_x0);
+    hud_render(g_3d_hud_buf, 640, 360, &g_vcfg, SDL_GetTicks());
+    vk_renderer_present_3d(&scene, g_3d_hud_buf, 640, 360, with_windows ? &windows : NULL, vp);
+    g_last_present_ms = SDL_GetTicks();
     return true;
 }
 
@@ -553,22 +626,21 @@ void video_present(CPU *c) {
 
     /* Fullscreen Borderless 3D View: Native-Resolution Vulkan 3D Renderer (default) or Classic 360x192 */
     const int32_t pitch = camera3d_get_pitch();
+    bool has_3d_win = false;
+    g_3d_window_view = (!g_classic_gfx && g_vcfg.wide_3d && g_vcfg.vulkan_3d && g_in_3d_now &&
+                        g_fb_w == 480 && g_fb_h == 240 && is_in_3d_map_screen(c, &has_3d_win) && has_3d_win &&
+                        window3d_find(c));
+    if (g_3d_window_view) {
+        if (present_native_3d(c, win_w, win_h, true, &vp)) {
+            g_3d_fullscreen_view = false;
+            return;
+        }
+        g_3d_window_view = false;
+    }
     g_3d_fullscreen_view = (!g_classic_gfx && g_in_3d_explore && g_fb_w == 480 && g_fb_h == 240);
     if (g_3d_fullscreen_view) {
-        if (g_vcfg.vulkan_3d) {
-            const View3D view = make_3d_view(win_w, win_h);
-            VkScene3D scene;
-            if (albion_3d_build_scene(c, g_palette, &view, &scene)) {
-                memset(g_3d_hud_buf, 0, sizeof(g_3d_hud_buf));
-                render_floating_portraits(c, g_3d_hud_buf, 640, 360, &g_3d_port_x0);
-                if (!g_vcfg.headless) {
-                    hud_render(g_3d_hud_buf, 640, 360, &g_vcfg, SDL_GetTicks());
-                }
-                vk_renderer_present_3d(&scene, g_3d_hud_buf, 640, 360, &vp);
-                g_last_present_ms = SDL_GetTicks();
-                return;
-            }
-        }
+        g_menu_origin.set = false;
+        if (g_vcfg.vulkan_3d && present_native_3d(c, win_w, win_h, false, &vp)) return;
 
         /* Classic software 3D fallback (or when user toggles 3D ENGINE -> CLASSIC) */
         if (pitch >= -94 && pitch <= 93) {
@@ -722,6 +794,25 @@ void video_window_to_game(int mx, int my, int *out_gx, int *out_gy) {
             gx = (win_w > 0) ? (mx * 360 / win_w + 60) : 240;
             gy = (win_h > 0) ? (my * 192 / win_h) : 96;
         }
+        if (win_w > 0 && win_h > 0) {
+            g_last_3d_mouse = (ViewPoint){ true, gx, gy, ((float)mx + 0.5f) / (float)win_w, ((float)my + 0.5f) / (float)win_h };
+        }
+    } else if (g_3d_window_view) {
+        float fx = 0.5f, fy = 0.5f; /* of the 480x240 picture as the normal place would show it */
+        window_to_picture(mx, my, &fx, &fy);
+        g_window_mx = (int)floorf(((float)g_dst_rect.x + fx * (float)g_dst_rect.w - g_window_place.ox) / g_window_place.sx);
+        g_window_my = (int)floorf(((float)g_dst_rect.y + fy * (float)g_dst_rect.h - g_window_place.oy) / g_window_place.sy);
+        gx = clamp_int(g_window_mx, 0, g_fb_w - 1);
+        gy = clamp_int(g_window_my, 0, g_fb_h - 1);
+        if ((gx != g_window_mx || gy != g_window_my) && window3d_hit(gx, gy)) {
+            /* Outside the game's screen, so not on this window: use a corner that is free */
+            for (int i = 0; i < 4 && window3d_hit(gx, gy); i++) {
+                gx = (i & 1) ? g_fb_w - 1 : 0;
+                gy = (i & 2) ? g_fb_h - 1 : 0;
+            }
+        }
+        g_window_sent_mx = gx;
+        g_window_sent_my = gy;
     } else if (g_2d_fullscreen_view) {
         float fx = 0.5f, fy = 0.5f;
         window_to_picture(mx, my, &fx, &fy);

@@ -13,6 +13,7 @@
 #include "tts_engine.h"
 #include "video_sdl.h"
 #include "view3d_pick.h"
+#include "window3d_view.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <string.h>
@@ -328,7 +329,12 @@ bool hooks_on_ip(CPU *c) {
     switch (ip) {
         case HOOK_OPTIONS_OPEN:  hud_set_classic_options_open(true); break;
         case HOOK_OPTIONS_CLOSE: hud_set_classic_options_open(false); break;
-        case HOOK_DO_POPUP_MENU: clamp_popup_menu(c); break;
+        case HOOK_DO_POPUP_MENU:
+            clamp_popup_menu(c);
+            video_window_opens_at((int16_t)mem_r16(c, G_CLICK_X), (int16_t)mem_r16(c, G_CLICK_Y));
+            break;
+        case HOOK_TEXT_WINDOW:
+        case HOOK_TEXT_WINDOW_PORTRAIT: window3d_text_window_opens(c); break;
         case HOOK_MAIN_LOOP:     return on_main_loop(c);
         case HOOK_VIEW3D_DRAW:   view3d_pick_begin(c); return false;
         case HOOK_VIEW3D_DRAWN:  return view3d_pick_end(c) || compare_3d_on_ip(c);

@@ -71,16 +71,17 @@ bool is_in_2d_explore(CPU *c) {
     return is_in_2d_map_screen(c, &has_win) && !has_win && !hud_is_menu_open();
 }
 
+bool is_in_3d_map_screen(CPU *c, bool *out_has_window_mod) {
+    if (mem_r16(c, G_IS_3D_MAP) == 0u || mem_r16(c, G_VIEW3D_WIDTH) == 0u) return false;
+    if (hud_is_menu_open() || hud_is_classic_options_open()) return false;
+    uint16_t scr_type = 0u;
+    query_albion_screen_state(c, &scr_type, out_has_window_mod, NULL);
+    return scr_type == 2u || (scr_type == 0u && mem_r16(c, G_MODULE_STACK_INDEX) <= 1u);
+}
+
 bool is_in_3d_explore(CPU *c) {
-    uint16_t is_3d_map = mem_r16(c, G_IS_3D_MAP); /* _3D_map (1 = 3D, 0 = 2D) */
-    uint16_t win3d_w   = mem_r16(c, G_VIEW3D_WIDTH);
-    uint16_t mod_depth = mem_r16(c, G_MODULE_STACK_INDEX);
-    uint16_t scr_type  = 0u;
-    bool has_win       = false;
-    query_albion_screen_state(c, &scr_type, &has_win, NULL);
-    return (is_3d_map != 0u && win3d_w > 0u && !has_win &&
-            (scr_type == 2u || (scr_type == 0u && mod_depth <= 1u)) &&
-            !hud_is_menu_open() && !hud_is_classic_options_open());
+    bool has_win = false;
+    return is_in_3d_map_screen(c, &has_win) && !has_win;
 }
 
 static int32_t g_pitch_3d = 0; /* Extended 3D vertical pitch: [-94..+93] native 3DM, [-220..-95] & [+94..+220] extended look */

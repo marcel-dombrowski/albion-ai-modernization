@@ -223,7 +223,7 @@ void map2d_draw_hidden_rows(CPU *c, const uint8_t *screen, uint32_t *argb) {
     }
 }
 
-void map2d_draw_cursor(CPU *c, uint32_t *argb, int mx, int my, int first_row) {
+void map2d_draw_cursor(CPU *c, uint32_t *argb, int out_w, int out_h, int mx, int my, int first_row) {
     if (mem_r16(c, G_MOUSE_HIDDEN) != 0u) return;
     /* Cursor graphic: +14 x and +16 y offset, +18 width, +20 height, +26 pixels */
     uint32_t gto = mem_r32(c, G_MOUSE_PTR_GTO);
@@ -234,11 +234,11 @@ void map2d_draw_cursor(CPU *c, uint32_t *argb, int mx, int my, int first_row) {
     const uint8_t *px = c->mem + gto + 26u;
     for (int y = 0; y < h; y++) {
         int dy = y0 + y;
-        if (dy < first_row || dy < 0 || dy >= MAP2D_H) continue;
+        if (dy < first_row || dy < 0 || dy >= out_h) continue;
         for (int x = 0; x < w; x++) {
             int dx = x0 + x;
             uint8_t p = px[y * w + x];
-            if (p != 0u && dx >= 0 && dx < MAP2D_W) argb[dy * MAP2D_W + dx] = g_palette[p];
+            if (p != 0u && dx >= 0 && dx < out_w) argb[dy * out_w + dx] = g_palette[p];
         }
     }
 }

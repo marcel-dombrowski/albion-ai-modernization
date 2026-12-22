@@ -27,8 +27,8 @@ int map2d_view_x(CPU *c);
 /* Put the map rows hidden behind the panel into rows 192.. of a 480x240 picture */
 void map2d_draw_hidden_rows(CPU *c, const uint8_t *screen, uint32_t *argb);
 
-/* Draw the rows of the mouse cursor from first_row on, with the cursor at (mx, my) */
-void map2d_draw_cursor(CPU *c, uint32_t *argb, int mx, int my, int first_row);
+/* Draw the rows of the mouse cursor from first_row on into a w x h picture, with the cursor at (mx, my) */
+void map2d_draw_cursor(CPU *c, uint32_t *argb, int w, int h, int mx, int my, int first_row);
 
 /* Decide who gets mouse events below row 192: the panel (a portrait was clicked) or the map */
 void map2d_route_mouse(CPU *c, bool to_panel);

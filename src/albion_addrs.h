@@ -27,6 +27,13 @@
 #define G_SCREEN_HEIGHT               0x0034712Au
 #define G_PANEL_Y                     0x00347138u
 #define G_SCREEN_SURFACE              0x0034709Cu  /* Off-screen copy of the screen: +4 width, +6 height (u16), +10 pixels (u32) */
+#define G_WINDOW_CORNERS              0x00338690u  /* Corners of the window frame: 4 pictures, 16x16 */
+#define G_CLASS_POPUP_MENU            0x0033F846u  /* Kind of the area that is a pop-up menu */
+#define G_WINDOW_MODULE_FN            0x002767BEu  /* In the module entry (+10) of every window */
+#define G_SHADE_WINDOW                0x0037D35Cu  /* Colour table: the shadow of a window */
+#define G_SHADE_TEXT_WINDOW           0x0037D25Cu  /* Colour table: inside and shadow of a text window */
+#define G_AREA_STACK_INDEX            0x0033EEEAu
+#define G_AREA_STACK                  0x00379E8Cu  /* 8-byte entries: x, y, w, h (u16); a text window has two: frame, text */
 #define G_SLAB_HANDLE                 0x00347094u  /* Handle of the 360x240 stone background bitmap */
 
 /* Keyboard and mouse */
@@ -42,6 +49,10 @@
 
 /* Mouse areas */
 #define G_MOUSE_AREA_NODES            0x00379280u  /* Node pointers by id */
+#define G_AREA_TREE_INDEX             0x0033EEECu  /* One tree of areas for the screen, one more per window */
+#define G_AREA_TREES                  0x00379254u  /* 6-byte entries: id of the first area (u16) */
+#define G_CLICK_Y                     0x0037D0D8u  /* Where the last mouse event happened */
+#define G_CLICK_X                     0x0037D0DAu
 #define G_MAP2D_AREA_ID               0x003479AEu
 #define G_PANEL_AREA_ID               0x003530E8u  /* mouse area of the panel; the portraits and buttons are inside */
 

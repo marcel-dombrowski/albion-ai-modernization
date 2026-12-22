@@ -12,14 +12,36 @@ layout(push_constant) uniform Push2D {
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 out_color;
 
+/* Game pixels at any size: 0 = hard edges, 1 = smooth, 2 = sharp with soft edges */
+vec4 sample_window(vec2 uv, vec2 ts) {
+    vec2 p = uv * ts - 0.5;
+    vec2 f = fract(p);
+    if (pc.params1.x < 0.5) f = step(0.5, f);
+    else if (pc.params1.x > 1.5) f = clamp((f - 0.5) / max(fwidth(p), vec2(0.001)) + 0.5, 0.0, 1.0);
+    ivec2 i = ivec2(floor(p)), last = ivec2(ts) - 1;
+    vec4 sum = vec4(0.0);
+    for (int k = 0; k < 4; k++) {
+        ivec2 o = ivec2(k & 1, k >> 1);
+        vec4 t = texelFetch(u_tex, clamp(i + o, ivec2(0), last), 0);
+        vec2 w = mix(1.0 - f, f, vec2(o));
+        sum += vec4(t.rgb * t.a, t.a) * w.x * w.y;
+    }
+    return vec4(sum.rgb / max(sum.a, 0.001), sum.a);
+}
+
 void main() {
     /* Transparent native-res HUD / portrait / compass / vignette overlay over 3D world */
     vec2 ts = max(pc.params0.xy, vec2(1.0));
+    if (pc.params1.w < 0.5) { /* The game's windows */
+        out_color = sample_window(v_uv, ts);
+        if (out_color.a < 0.01) discard;
+        return;
+    }
     vec2 nuv = (floor(v_uv * ts) + 0.5) / ts;
     vec4 hud = texture(u_tex, nuv);
 
     vec4 res = hud;
-    if (pc.params1.w > 0.5) {
+    {
         /* Comfort vignette around edges */
         float cvig = pc.params2.x;
         if (cvig > 0.005) {
