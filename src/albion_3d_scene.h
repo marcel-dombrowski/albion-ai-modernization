@@ -4,12 +4,17 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Build/update Albion's live 3D scene & texture atlas from guest RAM and fill VkScene3D.
-   pitch_rad: camera vertical pitch in radians ([-1.48 .. +1.48] = [-85 deg .. +85 deg]).
-   aspect: viewport width / height.
-   filter_linear: false = crisp nearest-neighbor pixel art, true = smooth linear. */
-bool albion_3d_build_scene(CPU *c, const uint32_t *palette,
-                           float pitch_rad, float aspect, bool filter_linear,
-                           VkScene3D *out_scene);
+/* How to look at the scene */
+typedef struct {
+    int   pitch;         /* Look up (+) or down (-), +-220. Up to +-94 the horizon moves as in the original,
+                            beyond that the view really tilts, up to 85 degrees. */
+    float aspect;        /* Width : height of the picture on screen */
+    bool  filter_linear; /* Smooth instead of crisp textures */
+    bool  pure;          /* No improvements at all, for comparisons with the original's picture */
+} View3D;
+
+/* Fill out_scene with what the original's 3D view would show now, read from the game's memory.
+   palette: the 256 colours on screen (ARGB). The scene stays valid until the next call. */
+bool albion_3d_build_scene(CPU *c, const uint32_t *palette, const View3D *view, VkScene3D *out_scene);
 
 void albion_3d_scene_shutdown(void);

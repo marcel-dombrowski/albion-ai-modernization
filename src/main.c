@@ -1,3 +1,4 @@
+#include "compare_3d.h"
 #include "cpu.h"
 #include "dos.h"
 #include "modern_ui.h"
@@ -79,6 +80,7 @@ static void print_usage(const char *prog) {
     printf("  --3d-test            Boot straight into Jirinaar 3D city (Map 110) to test 3D features\n");
     printf("  --map N              Boot straight into map N (optional --x X --y Y)\n");
     printf("  --nosound            Pass 'nosound' to Albion\n");
+    printf("  --compare-3d <dir>   Compare the original's 3D pictures of the --map with ours (see tests/compare_3d.py)\n");
     printf("  --headless           Run without opening an SDL2 window (diagnostic mode)\n");
     printf("  --max-steps N        Stop after N dispatch iterations (diagnostic mode)\n");
     printf("  --max-polls N        Stop after N timer polls (diagnostic mode)\n");
@@ -226,6 +228,8 @@ int main(int argc, char **argv) {
             start_y = (uint16_t)atoi(argv[++i]);
         } else if (strcmp(argv[i], "--nosound") == 0) {
             snprintf(cmdline, sizeof(cmdline), " nosound");
+        } else if (strcmp(argv[i], "--compare-3d") == 0 && i + 1 < argc) {
+            compare_3d_init(argv[++i]);
         } else if (strcmp(argv[i], "--headless") == 0) {
             vcfg.headless = true;
         } else if (strcmp(argv[i], "--max-steps") == 0 && i + 1 < argc) {

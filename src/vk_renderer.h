@@ -3,10 +3,17 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* The 3D view reads palette indices from one atlas and colours from one palette picture */
+#define VK3D_ATLAS_W   4096
+#define VK3D_ATLAS_H   2048
+#define VK3D_PALETTE_W 256
+#define VK3D_PALETTE_H 128
+
 typedef struct {
-    float x, y, z;
-    float u, v;
-    float shade;
+    float    x, y, z;    /* relative to the camera: right, up, forward */
+    float    u, v;       /* texels: column, row */
+    uint16_t rect[4];    /* place of the picture in the atlas: x, y, picture width, picture height */
+    uint32_t flags;      /* see shaders/world3d.frag */
 } VkVert3D;
 
 typedef struct {
@@ -20,23 +27,17 @@ typedef struct {
 } VkPresentParams;
 
 typedef struct {
-    float mvp[16];          /* column-major 4x4 projection * view */
-    float sky_mvp[16];      /* column-major 4x4 projection * view (rotation only, no translation) */
-    float fog_r, fog_g, fog_b, fog_dist;
-    float cam_x, cam_y, cam_z;
-    const VkVert3D *sky_verts;
-    uint32_t        sky_vert_count;
-    const VkVert3D *world_verts;
-    uint32_t        world_vert_count;
-    bool            filter_linear; /* false = crisp nearest mag, true = linear mag */
+    float push[5][4];          /* proj, rot, sky, sky_rect, sky_fill: see shaders/world3d.vert */
+    const VkVert3D *verts;     /* triangles, in the order they are painted */
+    uint32_t        vert_count;
+    const uint8_t  *atlas;     /* VK3D_ATLAS_W x VK3D_ATLAS_H palette indices */
+    int             dirty_y0, dirty_y1; /* atlas rows changed since the last scene; y0 >= y1 = none */
+    const uint32_t *palette;   /* VK3D_PALETTE_W x VK3D_PALETTE_H, BGRA, premultiplied alpha */
 } VkScene3D;
 
 bool vk_renderer_init(SDL_Window *win);
 void vk_renderer_shutdown(void);
 void vk_renderer_get_drawable_size(int *w, int *h);
-
-/* Upload 2048x2048 (or WxH) BGRA8 texture atlas for the 3D world */
-void vk_renderer_upload_atlas(const uint32_t *bgra, int w, int h);
 
 /* Present 2D framebuffer (with CRT / xBR HD / Sharp / Bloom / Zoom) */
 void vk_renderer_present_2d(const uint32_t *argb, int tex_w, int tex_h,
@@ -47,3 +48,6 @@ void vk_renderer_present_2d(const uint32_t *argb, int tex_w, int tex_h,
 void vk_renderer_present_3d(const VkScene3D *scene,
                             const uint32_t *hud_argb, int hud_w, int hud_h,
                             const VkPresentParams *p);
+
+/* Render only the 3D world into memory (BGRA bytes, w x h pixels), for comparisons */
+bool vk_renderer_render_3d_offscreen(const VkScene3D *scene, int w, int h, uint32_t *out);

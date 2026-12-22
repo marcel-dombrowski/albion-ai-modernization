@@ -4,6 +4,7 @@
  */
 #include "albion_addrs.h"
 #include "audio_sdl.h"
+#include "compare_3d.h"
 #include "custom_cursors.h"
 #include "dos.h"
 #include "game_hooks.h"
@@ -328,6 +329,7 @@ bool hooks_on_ip(CPU *c) {
         case HOOK_OPTIONS_CLOSE: hud_set_classic_options_open(false); break;
         case HOOK_DO_POPUP_MENU: clamp_popup_menu(c); break;
         case HOOK_MAIN_LOOP:     return on_main_loop(c);
+        case HOOK_VIEW3D_DRAWN:  return compare_3d_on_ip(c);
         case HOOK_DUPLICATE_SYSTEM_TEXT: return on_duplicate_system_text(c);
         default: break;
     }

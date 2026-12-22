@@ -538,11 +538,12 @@ void video_present(CPU *c) {
     if (g_3d_fullscreen_view) {
         if (g_vcfg.vulkan_3d) {
             float aspect = (win_h > 0) ? ((float)win_w / (float)win_h) : (16.0f / 9.0f);
-            /* Full +-85 degree vertical look in true 3D! */
-            float pitch_rad = (float)pitch * (1.4835f / 220.0f);
-            bool filter_lin = (g_vcfg.filter_mode == FILTER_LINEAR || g_vcfg.filter_mode == FILTER_HD_XBR);
+            View3D view = {
+                .pitch = pitch, .aspect = aspect,
+                .filter_linear = (g_vcfg.filter_mode == FILTER_LINEAR || g_vcfg.filter_mode == FILTER_HD_XBR),
+            };
             VkScene3D scene;
-            if (albion_3d_build_scene(c, g_palette, pitch_rad, aspect, filter_lin, &scene)) {
+            if (albion_3d_build_scene(c, g_palette, &view, &scene)) {
                 memset(g_3d_hud_buf, 0, sizeof(g_3d_hud_buf));
                 render_floating_portraits(c, g_3d_hud_buf, 640, 360, &g_3d_port_x0);
                 if (!g_vcfg.headless) {

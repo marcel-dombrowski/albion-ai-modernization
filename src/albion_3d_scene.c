@@ -1,3 +1,6 @@
+/* The 3D maps drawn by the GPU, following the rules of the game's own renderer:
+   the same things in the same places, sizes, pictures, brightness and painting order.
+   Positions are in the original engine's units (twice the game's), x east, y up, z north. */
 #include "albion_addrs.h"
 #include "albion_3d_scene.h"
 #include <SDL2/SDL.h>
@@ -10,33 +13,80 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-#define ATLAS_W 2048
-#define ATLAS_H 2048
+#define VIEW_W 360 /* The original's 3D view in pixels, each 8/9 as wide as high */
+#define VIEW_H 192
+#define PIXEL_ASPECT (8.0 / 9.0)
+
+#define NEAR_LIMIT     80    /* Nothing closer than this is drawn */
+#define PITCH_SHEAR    94    /* The original's range of looking up and down */
+#define PITCH_MAX      220
+#define ANGLE_FULL     16384.0
+
+/* Vertex flags, see shaders/world3d.frag */
+#define VF_KEYED   0x100u  /* Colour 0 is see-through */
+#define VF_SOLID   0x200u  /* One colour, in bits 16-23 */
+#define VF_SKY     0x400u
+#define ROW_RAW    64u     /* Palette row of the unshaded colours */
+#define ROW_GLASS  65u     /* First palette row for glass */
+
+/* Flags of walls, floors and objects in the map's lab data */
+#define LF_UNSHADED     0x02u /* Same brightness at any distance */
+#define LF_FLAT         0x04u /* Object lies flat */
+#define LF_SEE_THROUGH  0x20u
+#define LF_GLASS        0x40u  /* Walls: tinted holes */
+#define LF_NO_FOG       0x80u /* Not swallowed by the fog */
+
+/* ---- Atlas ---- */
+
+enum { TEX_WALL, TEX_FLOOR, TEX_OBJECT, TEX_SKY, TEX_KINDS };
 
 typedef struct {
-    float u0, v0, u1, v1;
-    int   w, h;
-    bool  valid;
-} AtlasRect;
+    uint16_t x, y, w, h;
+    uint32_t checked;  /* Scene number in which it was last compared with the game's memory */
+    bool     placed;
+} AtlasPic;
 
-static uint32_t  *g_atlas_buf = NULL;
-static int        g_pack_x = 1, g_pack_y = 1, g_pack_row_h = 0;
+static uint8_t  *g_atlas = NULL;
+static AtlasPic  g_pics[TEX_KINDS][256][9];
+static int       g_pack_x, g_pack_y, g_pack_row;
+static int       g_dirty_y0, g_dirty_y1;
+static bool      g_atlas_full;
+static uint32_t  g_scene_nr;
 
-static AtlasRect  g_floor_uv[256];
-static AtlasRect  g_wall_uv[256];
-static AtlasRect  g_obj_uv[256];
-static AtlasRect  g_sky_uv;
+/* ---- Scene under construction ---- */
 
-static VkVert3D  *g_sky_verts = NULL;
-static uint32_t   g_sky_cap = 0, g_sky_cnt = 0;
+typedef struct {
+    double   key;    /* Painted from the largest to the smallest */
+    uint32_t order;  /* Among equals: in this order */
+    VkVert3D v[6];
+} Item;
 
-static VkVert3D  *g_world_verts = NULL;
-static uint32_t   g_world_cap = 0, g_world_cnt = 0;
+static VkVert3D *g_verts = NULL;
+static uint32_t  g_vert_cnt, g_vert_cap;
+static Item     *g_items = NULL;
+static uint32_t  g_item_cnt, g_item_cap;
+static uint32_t  g_glass_cnt; /* Palette rows for glass in use */
+static uint32_t  g_palette_rows[VK3D_PALETTE_W * VK3D_PALETTE_H];
 
-static uint16_t   g_cached_map_nr = 0xFFFFu;
-static uint32_t   g_cached_pal_hash = 0;
-static uint32_t   g_cached_anim_tick = 0xFFFFFFFFu;
-static float      g_sky_horizon_r = 0.55f, g_sky_horizon_g = 0.58f, g_sky_horizon_b = 0.52f;
+typedef struct {
+    CPU     *c;
+    bool     pure;
+    double   cam_x, cam_y, cam_z;
+    double   cos_a, sin_a;
+    double   focal_y;
+    double   turn;        /* Extra tilt beyond the original's, radians */
+    double   flat_t;      /* 0 = flat objects as in the original, 1 = really flat */
+    int      square, wall_h;
+    int      map_w, map_h;
+    uint32_t tiles, labdata, groups, floors, objects;
+    int      nr_walls, nr_floors, nr_objects, nr_groups;
+    int      shade_scale;
+    uint32_t shade_table;
+    uint32_t fog_flags;
+    const uint32_t *palette;
+} Build;
+
+typedef struct { double x, y, z; } P3;
 
 static uint32_t handle_to_ptr(CPU *c, uint32_t handle) {
     if (handle == 0u || handle + 17u >= c->mem_size) return 0u;
@@ -47,588 +97,539 @@ static uint32_t handle_to_ptr(CPU *c, uint32_t handle) {
     return ptr;
 }
 
-static void atlas_reset(void) {
-    if (!g_atlas_buf) {
-        g_atlas_buf = (uint32_t *)calloc((size_t)ATLAS_W * ATLAS_H, sizeof(uint32_t));
-    } else {
-        memset(g_atlas_buf, 0, (size_t)ATLAS_W * ATLAS_H * sizeof(uint32_t));
-    }
-    g_pack_x = 1; g_pack_y = 1; g_pack_row_h = 0;
-    memset(g_floor_uv, 0, sizeof(g_floor_uv));
-    memset(g_wall_uv,  0, sizeof(g_wall_uv));
-    memset(g_obj_uv,   0, sizeof(g_obj_uv));
-    memset(&g_sky_uv,  0, sizeof(g_sky_uv));
+/* The game keeps some tables at the next multiple of 256 inside their memory block */
+static uint32_t handle_to_aligned(CPU *c, uint32_t handle) {
+    uint32_t p = handle_to_ptr(c, handle);
+    return p ? (p + 0x100u) & ~0xFFu : 0u;
 }
 
-/* Allocate a (w x h) slot with 1px clamped border on all sides to prevent atlas bleeding */
-static bool atlas_alloc(int w, int h, int *out_x, int *out_y) {
-    if (w <= 0 || h <= 0 || w > 1024 || h > 512) return false;
-    int pw = w + 2, ph = h + 2;
-    if (g_pack_x + pw >= ATLAS_W) {
-        g_pack_x = 1;
-        g_pack_y += g_pack_row_h + 1;
-        g_pack_row_h = 0;
+static void atlas_reset(void) {
+    memset(g_pics, 0, sizeof(g_pics));
+    g_pack_x = g_pack_y = g_pack_row = 0;
+    g_atlas_full = false;
+}
+
+/* Keep a picture of the game in the atlas and up to date. stride: distance between columns
+   (rows for the sky). Everything but the sky is stored on its side, just like in the game. */
+static const AtlasPic *atlas_picture(CPU *c, int kind, int nr, int frame, uint32_t src, int w, int h, int stride) {
+    if (nr < 0 || nr > 255 || frame < 0 || frame > 8 || w <= 0 || h <= 0 || src == 0u) return NULL;
+    int lines = (kind == TEX_SKY) ? h : w, len = (kind == TEX_SKY) ? w : h;
+    if (len > VK3D_ATLAS_W || lines > VK3D_ATLAS_H) return NULL;
+    if ((uint64_t)src + (uint64_t)(lines - 1) * (uint64_t)stride + (uint64_t)len > c->mem_size) return NULL;
+
+    AtlasPic *p = &g_pics[kind][nr][frame];
+    if (p->placed && (p->w != w || p->h != h)) p->placed = false;
+    bool fresh = !p->placed;
+    if (fresh) {
+        if (g_pack_x + len > VK3D_ATLAS_W) { g_pack_x = 0; g_pack_y += g_pack_row; g_pack_row = 0; }
+        if (g_pack_y + lines > VK3D_ATLAS_H) { g_atlas_full = true; return NULL; }
+        p->x = (uint16_t)g_pack_x; p->y = (uint16_t)g_pack_y;
+        p->w = (uint16_t)w; p->h = (uint16_t)h;
+        p->placed = true;
+        g_pack_x += len;
+        if (lines > g_pack_row) g_pack_row = lines;
     }
-    if (g_pack_y + ph >= ATLAS_H) return false;
-    *out_x = g_pack_x + 1;
-    *out_y = g_pack_y + 1;
-    g_pack_x += pw + 1;
-    if (ph > g_pack_row_h) g_pack_row_h = ph;
+    if (!fresh && p->checked == g_scene_nr) return p;
+    p->checked = g_scene_nr;
+    for (int i = 0; i < lines; i++) {
+        uint8_t *dst = g_atlas + (size_t)(p->y + i) * VK3D_ATLAS_W + p->x;
+        const uint8_t *from = c->mem + src + (uint32_t)(i * stride);
+        if (!fresh && memcmp(dst, from, (size_t)len) == 0) continue;
+        memcpy(dst, from, (size_t)len);
+        if (p->y + i < g_dirty_y0) g_dirty_y0 = p->y + i;
+        if (p->y + i + 1 > g_dirty_y1) g_dirty_y1 = p->y + i + 1;
+    }
+    return p;
+}
+
+/* Which picture of an animated wall, floor or object shows now. The game advances the tables itself;
+   phase lets copies of the same thing run out of step. */
+static int anim_frame(CPU *c, uint32_t flags, int count, uint32_t phase) {
+    if (count < 2 || count > 8) return 0;
+    uint32_t t = ((flags & 1u) && count > 2) ? G_ANIM_PINGPONG + (uint32_t)(count - 3) * 0x30u
+                                             : G_ANIM_LOOP + (uint32_t)(count - 2) * 0x30u;
+    if (flags & 8u) t += (phase & 7u) * 6u;
+    if (flags & 0x10u) { /* Only now and then */
+        uint32_t bit = (mem_r8(c, t + 3u) + phase) & 0xFu;
+        if (!((mem_r16(c, t + 4u) >> bit) & 1u)) return 0;
+    }
+    return mem_r16(c, t) & 7;
+}
+
+/* ---- Geometry ---- */
+
+static P3 to_view(const Build *b, double wx, double wy, double wz) {
+    double dx = wx - b->cam_x, dz = wz - b->cam_z;
+    P3 p = { dx * b->cos_a + dz * b->sin_a, wy - b->cam_y, dz * b->cos_a - dx * b->sin_a };
+    return p;
+}
+
+static double tile_depth(const Build *b, double wx, double wz) {
+    P3 p = to_view(b, wx, 0.0, wz);
+    /* Tilted views show the ground around the camera, where "ahead" means nothing */
+    if (b->turn != 0.0) return p.z + (hypot(p.x, p.z) - p.z) * b->flat_t;
+    return p.z;
+}
+
+/* Corners: top left, top right, bottom right, bottom left */
+static void fill_quad(VkVert3D v[6], const P3 p[4], const float uv[4][2], const AtlasPic *pic, uint32_t flags) {
+    static const int order[6] = { 0, 1, 2, 0, 2, 3 };
+    for (int i = 0; i < 6; i++) {
+        int k = order[i];
+        v[i].x = (float)p[k].x; v[i].y = (float)p[k].y; v[i].z = (float)p[k].z;
+        v[i].u = uv[k][0]; v[i].v = uv[k][1];
+        v[i].rect[0] = pic ? pic->x : 0; v[i].rect[1] = pic ? pic->y : 0;
+        v[i].rect[2] = pic ? pic->w : 1; v[i].rect[3] = pic ? pic->h : 1;
+        v[i].flags = flags;
+    }
+}
+
+static VkVert3D *new_background_quad(void) {
+    if (g_vert_cnt + 6u > g_vert_cap) {
+        uint32_t cap = g_vert_cap ? g_vert_cap * 2u : 65536u;
+        VkVert3D *n = realloc(g_verts, cap * sizeof(*n));
+        if (!n) return NULL;
+        g_verts = n; g_vert_cap = cap;
+    }
+    g_vert_cnt += 6u;
+    return g_verts + g_vert_cnt - 6u;
+}
+
+static VkVert3D *new_item(double key) {
+    if (g_item_cnt == g_item_cap) {
+        uint32_t cap = g_item_cap ? g_item_cap * 2u : 4096u;
+        Item *n = realloc(g_items, cap * sizeof(*n));
+        if (!n) return NULL;
+        g_items = n; g_item_cap = cap;
+    }
+    Item *it = &g_items[g_item_cnt];
+    it->key = key;
+    it->order = g_item_cnt++;
+    return it->v;
+}
+
+static int cmp_item(const void *pa, const void *pb) {
+    const Item *a = pa, *b = pb;
+    if (a->key != b->key) return a->key > b->key ? -1 : 1;
+    return a->order < b->order ? -1 : 1;
+}
+
+/* Painting order when the view is tilted and shows things all around the camera: whole tiles from
+   the outside in, and within a tile what: 0 = seen from behind, 1 = ceiling, 2 = object, 3 = front */
+static double tilted_key(const Build *b, double wx, double wz, int what, double depth) {
+    double cx = floor(wx / b->square) - floor(b->cam_x / b->square);
+    double cz = floor(wz / b->square) - floor(b->cam_z / b->square);
+    double near = 1.0 / (2.0 + fabs(depth)); /* 0..0.5, larger when nearer */
+    return (fabs(cx) + fabs(cz)) * 4.0 + (3 - what) + 0.5 - near;
+}
+
+/* ---- Brightness ---- */
+
+/* Row of the shade table at this distance; 64 and more = lost in the fog */
+static int shade_row(const Build *b, uint32_t flags, double depth, int side_shade) {
+    if (flags & LF_UNSHADED) return 0;
+    int64_t i = ((int64_t)floor(depth) * b->shade_scale) >> 11;
+    if (i < 0) i = 0;
+    if (i > 0x3FF) i = 0x3FF;
+    int row = (int8_t)(uint8_t)(mem_r8(b->c, G_SHADE_ROWS + (uint32_t)i) + side_shade);
+    if (row < 0) row = 0;
+    if (row >= 64 && (flags & LF_NO_FOG)) row = 63;
+    return row;
+}
+
+static uint32_t shaded_flags(const Build *b, int row, uint32_t extra) {
+    return row >= 64 ? b->fog_flags : ((uint32_t)row | extra);
+}
+
+static void build_palette(const Build *b) {
+    CPU *c = b->c;
+    for (int row = 0; row < 64; row++) {
+        for (int i = 0; i < 256; i++) {
+            uint8_t idx = b->shade_table ? mem_r8(c, b->shade_table + (uint32_t)(row * 256 + i)) : (uint8_t)i;
+            g_palette_rows[row * 256 + i] = b->palette[idx] | 0xFF000000u;
+        }
+    }
+    for (int i = 0; i < 256; i++) g_palette_rows[ROW_RAW * 256u + (uint32_t)i] = b->palette[i] | 0xFF000000u;
+}
+
+/* Glass: the holes in the wall's picture show what is behind it, mixed half and half with one colour */
+static uint32_t glass_row(const Build *b, uint8_t tint, int row) {
+    static struct { uint8_t tint; int row; } rows[VK3D_PALETTE_H - ROW_GLASS];
+    uint32_t n = 0;
+    while (n < g_glass_cnt && (rows[n].tint != tint || rows[n].row != row)) n++;
+    if (n == VK3D_PALETTE_H - ROW_GLASS) return ROW_GLASS + n - 1u;
+    if (n == g_glass_cnt) {
+        g_glass_cnt++;
+        rows[n].tint = tint;
+        rows[n].row = row;
+        uint32_t *colours = g_palette_rows + (ROW_GLASS + n) * 256u;
+        memcpy(colours, g_palette_rows + row * 256, 256u * sizeof(*colours));
+        colours[0] = ((b->palette[tint] >> 1) & 0x7F7F7Fu) | 0x80000000u;
+    }
+    return ROW_GLASS + n;
+}
+
+/* ---- Things on the map ---- */
+
+/* npc: number of the character's record, or -1 for a map object */
+static void add_object(const Build *b, int objnr, double wx, double wy, double wz, uint32_t phase, int npc) {
+    CPU *c = b->c;
+    if (objnr < 1 || objnr > b->nr_objects) return;
+    uint32_t rec = b->objects + (uint32_t)(objnr - 1) * 16u;
+    uint32_t flags = mem_r32(c, rec);
+    int count = mem_r8(c, rec + 6u);
+    int w = mem_r16(c, rec + 0xCu) * 2, h = mem_r16(c, rec + 0xEu) * 2;
+
+    P3 at = to_view(b, wx, wy, wz);
+    if (at.z < (b->turn != 0.0 ? 1.0 : NEAR_LIMIT)) return;
+    int row = shade_row(b, flags, tile_depth(b, wx, wz), 0);
+    if (row >= 64) {
+        if (h <= b->wall_h + 200) return;
+        row = 63;
+    }
+
+    int frame;
+    if (npc < 0 || (mem_r8(c, G_NPC_STATE + (uint32_t)npc * 0x80u) & 0x14u)) frame = anim_frame(c, flags, count, phase);
+    else frame = count / 2; /* Standing still */
+    if (frame > 7) frame = 0;
+    uint32_t desc = mem_r32(c, G_OBJECT_TEXTURES + (uint32_t)(objnr - 1) * 32u + (uint32_t)frame * 4u);
+    if (desc == 0u) return;
+    uint32_t base = handle_to_ptr(c, mem_r32(c, desc + 6u));
+    if (base == 0u) return;
+    int tw = mem_r16(c, rec + 8u), th = mem_r16(c, rec + 0xAu);
+    const AtlasPic *pic = atlas_picture(c, TEX_OBJECT, objnr - 1, frame, base + mem_r16(c, desc), tw, th, 256);
+    if (!pic) return;
+
+    double left = at.x - w / 2, right = at.x + w / 2;
+    P3 p[4];
+    if (flags & LF_FLAT) {
+        /* The original shows things lying flat as a rectangle too: as high on screen as the distance
+           between their middle and their far edge, both up and down */
+        double half = fabs(at.y) * (h / 2) / (at.z + h / 2);
+        double least = 2.0 * at.z / b->focal_y;
+        if (half < least) half = least;
+        double t = b->flat_t, rise = half * (1.0 - t);
+        double back = (at.y < 0.0 ? 1.0 : -1.0) * t * (h / 2);
+        p[0] = (P3){ left,  at.y + rise, at.z + back };
+        p[1] = (P3){ right, at.y + rise, at.z + back };
+        p[2] = (P3){ right, at.y - rise, at.z - back };
+        p[3] = (P3){ left,  at.y - rise, at.z - back };
+    } else {
+        p[0] = (P3){ left,  at.y + h, at.z };
+        p[1] = (P3){ right, at.y + h, at.z };
+        p[2] = (P3){ right, at.y,     at.z };
+        p[3] = (P3){ left,  at.y,     at.z };
+    }
+    VkVert3D *v = new_item(b->turn != 0.0 ? tilted_key(b, wx, wz, 2, at.z) : floor(at.z));
+    if (!v) return;
+    const float uv[4][2] = { {0, 0}, {(float)tw, 0}, {(float)tw, (float)th}, {0, (float)th} };
+    fill_quad(v, p, uv, pic, (uint32_t)row | VF_KEYED);
+}
+
+/* Up to eight objects that belong together, e.g. the parts of a lamp */
+static void add_group(const Build *b, int group, double wx, double wz, uint32_t phase, int npc) {
+    if (group < 0 || group >= b->nr_groups) return;
+    uint32_t g = b->groups + (uint32_t)group * 66u + 2u;
+    for (uint32_t i = 0; i < 8u; i++, g += 8u) {
+        int objnr = mem_r16(b->c, g + 6u);
+        if (objnr == 0) continue;
+        add_object(b, objnr, wx + (int16_t)mem_r16(b->c, g) * 2, (int16_t)mem_r16(b->c, g + 4u) * 2,
+                   wz + (int16_t)mem_r16(b->c, g + 2u) * 2, (phase & 0xFFFFu) * 8u + i, npc);
+    }
+}
+
+static uint32_t wall_record(const Build *b, int wall) {
+    if (wall < 0 || wall >= b->nr_walls) return 0u;
+    uint32_t rec = b->labdata + mem_r32(b->c, G_WALL_OFFSETS + (uint32_t)wall * 4u);
+    return rec + 16u < b->c->mem_size ? rec : 0u;
+}
+
+static uint32_t tile_addr(const Build *b, int x, int z) {
+    return b->tiles + (uint32_t)((b->map_h - 1 - z) * b->map_w + x) * 3u;
+}
+
+static void add_wall(const Build *b, int x, int z, int wall, uint32_t phase) {
+    /* North, south, west, east: neighbour, ends as seen from outside from left to right, slot in G_WALL_SIDE_SHADE */
+    static const struct { int nx, nz, lx, lz, rx, rz, shade; } sides[4] = {
+        {  0,  1, 1, 1, 0, 1, 0 }, {  0, -1, 0, 0, 1, 0, 2 },
+        { -1,  0, 0, 1, 0, 0, 1 }, {  1,  0, 1, 0, 1, 1, 3 },
+    };
+    CPU *c = b->c;
+    uint32_t rec = wall_record(b, wall);
+    if (!rec) return;
+    uint32_t flags = mem_r32(c, rec);
+    bool see_through = (flags & (LF_SEE_THROUGH | LF_GLASS)) != 0u;
+    const AtlasPic *pic = NULL;
+
+    for (int s = 0; s < 4; s++) {
+        int nx = x + sides[s].nx, nz = z + sides[s].nz;
+        if (nx < 0 || nz < 0 || nx >= b->map_w || nz >= b->map_h) continue;
+        int next = mem_r8(c, tile_addr(b, nx, nz)) - 0x65;
+        if (next >= 0) {
+            uint32_t nrec = wall_record(b, next);
+            if (see_through || !nrec || !(mem_r32(c, nrec) & (LF_SEE_THROUGH | LF_GLASS))) continue;
+        }
+        double lx = (double)(x + sides[s].lx) * b->square, lz = (double)(z + sides[s].lz) * b->square;
+        double rx = (double)(x + sides[s].rx) * b->square, rz = (double)(z + sides[s].rz) * b->square;
+        bool front = (rx - lx) * (b->cam_z - lz) - (rz - lz) * (b->cam_x - lx) < 0.0;
+        if (!front) {
+            if (!see_through) continue;
+            double t = lx; lx = rx; rx = t; /* Not mirrored when seen from behind */
+            t = lz; lz = rz; rz = t;
+        }
+        P3 l = to_view(b, lx, 0.0, lz), r = to_view(b, rx, 0.0, rz);
+        double depth, zl = floor(l.z), zr = floor(r.z);
+        if (b->turn == 0.0) {
+            if (zl < 1.0 && zr < 1.0) continue;
+            if (b->pure && zl < NEAR_LIMIT && zr < NEAR_LIMIT) continue;
+            depth = see_through ? floor((zl + zr) / 2.0) : fmax(zl, zr);
+        } else {
+            depth = tile_depth(b, (lx + rx) / 2.0, (lz + rz) / 2.0);
+        }
+
+        if (!pic) {
+            int state = mem_r8(c, G_WALL_STATE + (uint32_t)(wall + 1));
+            int frame = (state == 2 || state >= 4) ? 8 : anim_frame(c, flags, mem_r8(c, rec + 6u), phase);
+            uint32_t desc = mem_r32(c, G_WALL_TEXTURES + (uint32_t)wall * 36u + (uint32_t)frame * 4u);
+            uint32_t base = desc ? handle_to_ptr(c, mem_r32(c, desc + 6u)) : 0u;
+            if (base == 0u) return;
+            pic = atlas_picture(c, TEX_WALL, wall, frame, base + mem_r16(c, desc),
+                                mem_r16(c, rec + 0xAu), mem_r16(c, rec + 0xCu), 256);
+            if (!pic) return;
+        }
+        int row = shade_row(b, flags, depth, (int16_t)mem_r16(c, G_WALL_SIDE_SHADE + (uint32_t)sides[s].shade * 2u));
+        uint32_t vf;
+        if (row >= 64) vf = b->fog_flags;
+        else if (flags & LF_GLASS) vf = glass_row(b, (uint8_t)mem_r16(c, rec + 8u), row);
+        else vf = (uint32_t)row | (see_through ? VF_KEYED : 0u);
+
+        double key = b->turn == 0.0 ? depth
+                   : tilted_key(b, ((double)x + 0.5) * b->square, ((double)z + 0.5) * b->square, front ? 3 : 0, 0.0);
+        VkVert3D *v = new_item(key);
+        if (!v) return;
+        double bottom = -b->cam_y, top = b->wall_h - b->cam_y;
+        const P3 p[4] = { { l.x, top, l.z }, { r.x, top, r.z }, { r.x, bottom, r.z }, { l.x, bottom, l.z } };
+        const float uv[4][2] = { {0, 0}, {pic->w, 0}, {pic->w, pic->h}, {0, pic->h} };
+        fill_quad(v, p, uv, pic, vf);
+    }
+}
+
+static void add_floor(const Build *b, int x, int z, int floor_nr, double height, uint32_t phase, bool sorted) {
+    CPU *c = b->c;
+    if (floor_nr < 1 || floor_nr > b->nr_floors) return;
+    double cx = ((double)x + 0.5) * b->square, cz = ((double)z + 0.5) * b->square;
+    double depth = floor(tile_depth(b, cx, cz));
+    if (b->turn == 0.0 && depth < -b->square) return;
+
+    uint32_t rec = b->floors + (uint32_t)(floor_nr - 1) * 10u;
+    uint32_t flags = mem_r32(c, rec);
+    int frame = anim_frame(c, flags, mem_r8(c, rec + 4u), phase);
+    uint32_t desc = G_FLOOR_TEXTURES + (uint32_t)(floor_nr - 1) * 0x50u + (uint32_t)frame * 10u;
+    uint32_t base = handle_to_aligned(c, mem_r32(c, desc + 6u));
+    if (base == 0u) return;
+    const AtlasPic *pic = atlas_picture(c, TEX_FLOOR, floor_nr - 1, frame, base + mem_r16(c, desc), 64, 64, 256);
+    if (!pic) return;
+
+    VkVert3D *v = !sorted ? new_background_quad() : new_item(b->turn == 0.0 ? depth : tilted_key(b, cx, cz, 1, depth));
+    if (!v) return;
+    double x0 = (double)x * b->square, z0 = (double)z * b->square, x1 = x0 + b->square, z1 = z0 + b->square;
+    const P3 p[4] = { to_view(b, x0, height, z1), to_view(b, x1, height, z1), to_view(b, x1, height, z0), to_view(b, x0, height, z0) };
+    static const float uv[4][2] = { {0, 64}, {64, 64}, {64, 0}, {0, 0} }; /* The picture's rows run north */
+    fill_quad(v, p, uv, pic, shaded_flags(b, shade_row(b, flags, depth, 0), sorted ? VF_KEYED : 0u));
+}
+
+static void add_tiles(const Build *b, double half_width) {
+    /* Tiles in the box around the triangle the camera sees, and one more on each side */
+    CPU *c = b->c;
+    double dist = (double)(int32_t)mem_r32(c, G_VIEW3D_TILES);
+    if (dist < 5.0) dist = 5.0;
+    if (dist > 40.0) dist = 40.0;
+    double cx = b->cam_x / b->square, cz = b->cam_z / b->square;
+    double x0 = cx, x1 = cx, z0 = cz, z1 = cz;
+    if (b->turn == 0.0) {
+        for (int s = -1; s <= 1; s += 2) {
+            double side = s * dist * half_width;
+            double wx = cx + side * b->cos_a - dist * b->sin_a, wz = cz + side * b->sin_a + dist * b->cos_a;
+            x0 = fmin(x0, wx); x1 = fmax(x1, wx); z0 = fmin(z0, wz); z1 = fmax(z1, wz);
+        }
+    } else {
+        x0 -= dist; x1 += dist; z0 -= dist; z1 += dist;
+    }
+    int tx0 = (int)floor(x0) - 1, tx1 = (int)floor(x1) + 1, tz0 = (int)floor(z0) - 1, tz1 = (int)floor(z1) + 1;
+    if (tx0 < 0) tx0 = 0;
+    if (tz0 < 0) tz0 = 0;
+    if (tx1 >= b->map_w) tx1 = b->map_w - 1;
+    if (tz1 >= b->map_h) tz1 = b->map_h - 1;
+
+    bool sorted_ceilings = (mem_r8(c, G_VIEW3D_FLAGS) & 1u) != 0u;
+    bool at_wall_top = mem_r8(c, G_CEILING_AT_WALL_TOP) != 0u;
+    for (int z = tz0; z <= tz1; z++) {
+        for (int x = tx0; x <= tx1; x++) {
+            uint32_t t = tile_addr(b, x, z);
+            int kind = mem_r8(c, t), floor_nr = mem_r8(c, t + 1u), ceiling_nr = mem_r8(c, t + 2u);
+            uint32_t phase = t & 0xFFFFu;
+            add_floor(b, x, z, floor_nr, 0.0, phase, false);
+            if (!sorted_ceilings) {
+                add_floor(b, x, z, ceiling_nr, b->wall_h, phase, false);
+            } else if (ceiling_nr) {
+                double height = b->wall_h;
+                if (!at_wall_top && ceiling_nr <= b->nr_floors)
+                    height = mem_r16(c, b->floors + (uint32_t)(ceiling_nr - 1) * 10u + 8u) * 2;
+                add_floor(b, x, z, b->cam_y < height ? ceiling_nr : floor_nr, height, phase, true);
+            }
+            if (kind >= 0x65) add_wall(b, x, z, kind - 0x65, phase);
+            else if (kind > 0) add_group(b, kind - 1, (double)x * b->square, (double)z * b->square, phase, -1);
+        }
+    }
+
+    uint32_t npc = mem_r32(c, G_NPCS3D_PTR);
+    int nr_npcs = npc ? mem_r16(c, G_NPCS3D_COUNT) : 0;
+    for (int i = 0; i < nr_npcs; i++, npc += 12u) {
+        double wx = (double)(int32_t)mem_r32(c, npc) * 2.0, wz = (double)(int32_t)mem_r32(c, npc + 4u) * 2.0;
+        int x = (int)floor(wx / b->square), z = (int)floor(wz / b->square);
+        if (x < tx0 || x > tx1 || z < tz0 || z > tz1) continue;
+        if (b->turn == 0.0 && to_view(b, wx, 0.0, wz).z + 2.0 * b->square < NEAR_LIMIT) continue;
+        int id = mem_r16(c, npc + 10u);
+        int64_t sum = (int64_t)floor(wx - b->cam_x) + (int64_t)floor(wz - b->cam_z);
+        add_group(b, mem_r16(c, npc + 8u), wx, wz, (uint32_t)((sum << 8) + i) & 0xFFFFu, id == 0xFFFF ? -1 : id - 1);
+    }
+}
+
+/* Colour above the sky's picture: the map's own if the original shows more than a sliver of that place,
+   else the commonest one in the picture's top row, as the map's may not suit the sky at all */
+static uint8_t colour_above_sky(CPU *c, const AtlasPic *sky, bool pure) {
+    uint8_t map_colour = mem_r8(c, G_SKY_COLOR);
+    if (!sky || pure || (int16_t)mem_r16(c, G_SKY_RISE) < VIEW_H / 2 + PITCH_SHEAR - 8) return map_colour;
+    uint32_t count[256] = {0}, best = 0;
+    const uint8_t *row = g_atlas + (size_t)sky->y * VK3D_ATLAS_W + sky->x;
+    for (int i = 0; i < sky->w; i++) count[row[i]]++;
+    for (uint32_t i = 1; i < 256; i++) if (count[i] > count[best]) best = i;
+    return (uint8_t)best;
+}
+
+bool albion_3d_build_scene(CPU *c, const uint32_t *palette, const View3D *view, VkScene3D *out_scene) {
+    memset(out_scene, 0, sizeof(*out_scene));
+    if (!c || !palette || !view) return false;
+
+    Build b = { .c = c, .pure = view->pure, .palette = palette };
+    uint32_t map = handle_to_ptr(c, mem_r32(c, G_MAP_HANDLE));
+    b.labdata = handle_to_ptr(c, mem_r32(c, G_LABDATA_HANDLE));
+    b.tiles   = mem_r32(c, G_MAP3D_TILES_PTR);
+    b.groups  = mem_r32(c, G_OBJECT_GROUPS_PTR);
+    b.floors  = mem_r32(c, G_FLOORS_PTR);
+    b.objects = mem_r32(c, G_OBJECTS_PTR);
+    if (!map || !b.labdata || !b.tiles || !b.groups || !b.floors || !b.objects) return false;
+    b.map_w = mem_r8(c, map + 4u);
+    b.map_h = mem_r8(c, map + 5u);
+    b.square = mem_r16(c, G_SQUARE3D_SIZE) * 2;
+    b.wall_h = mem_r16(c, G_WALL3D_HEIGHT) * 2;
+    if (!b.map_w || !b.map_h || !b.square) return false;
+    b.nr_walls   = mem_r16(c, G_WALL_COUNT);
+    b.nr_floors  = mem_r16(c, G_FLOOR_COUNT);
+    b.nr_objects = mem_r16(c, G_OBJECT_COUNT);
+    b.nr_groups  = mem_r16(c, G_OBJECT_GROUP_COUNT);
+    b.shade_scale = (int16_t)mem_r16(c, G_SHADE_SCALE);
+    b.shade_table = handle_to_aligned(c, mem_r32(c, G_SHADE_TABLE_HANDLE));
+    if (b.shade_table + 64u * 256u > c->mem_size) b.shade_table = 0u;
+    b.fog_flags = VF_SOLID | ((uint32_t)mem_r8(c, G_FOG_COLOR) << 16);
+
+    b.cam_x = ((double)(int32_t)mem_r32(c, G_CAM3D_X_INT) + mem_r16(c, G_CAM3D_X) / 65536.0) * 2.0;
+    b.cam_z = ((double)(int32_t)mem_r32(c, G_CAM3D_Y) + mem_r16(c, G_CAM3D_Y_FRAC) / 65536.0) * 2.0;
+    b.cam_y = (int16_t)mem_r16(c, G_CAM3D_HEIGHT) * 2;
+    double angle = (double)(int32_t)mem_r32(c, G_CAM3D_ANGLE) / 65536.0;
+    if (view->pure) { b.cam_x = floor(b.cam_x); b.cam_z = floor(b.cam_z); angle = floor(angle); }
+    angle = fmod(angle, ANGLE_FULL);
+    b.cos_a = cos(angle * 2.0 * M_PI / ANGLE_FULL);
+    b.sin_a = sin(angle * 2.0 * M_PI / ANGLE_FULL);
+
+    double focal_x = (int32_t)mem_r32(c, G_VIEW3D_FOCAL_X);
+    b.focal_y = (int32_t)mem_r32(c, G_VIEW3D_FOCAL_Y);
+    if (mem_r16(c, G_VIEW3D_WIDTH) != VIEW_W || focal_x < 100.0 || b.focal_y < 100.0) { focal_x = 443.0; b.focal_y = 430.0; }
+
+    /* Up to what the original can do, the horizon moves. Beyond that, the view tilts instead. */
+    double horizon = (int16_t)mem_r16(c, G_CAM3D_HORIZON_Y);
+    int pitch = view->pitch < -PITCH_MAX ? -PITCH_MAX : view->pitch > PITCH_MAX ? PITCH_MAX : view->pitch;
+    if (!view->pure && abs(pitch) > PITCH_SHEAR) {
+        double beyond = (double)(abs(pitch) - PITCH_SHEAR) / (PITCH_MAX - PITCH_SHEAR);
+        double from = atan(PITCH_SHEAR / b.focal_y), to = 85.0 * M_PI / 180.0;
+        double left = fmax(0.0, 1.0 - 3.0 * beyond) * PITCH_SHEAR;
+        double sign = pitch < 0 ? -1.0 : 1.0;
+        horizon = sign * left;
+        b.turn = sign * (from + beyond * (to - from) - atan(left / b.focal_y));
+        b.flat_t = fmin(1.0, fabs(b.turn) / 0.35);
+    }
+
+    if (!g_atlas) {
+        g_atlas = calloc(VK3D_ATLAS_W, VK3D_ATLAS_H);
+        if (!g_atlas) return false;
+    }
+    uint32_t map_nr = mem_r16(c, G_MAP_NR);
+    static uint32_t last_map = ~0u;
+    bool new_map = map_nr != last_map;
+    if (new_map) atlas_reset();
+    last_map = map_nr;
+    g_scene_nr++;
+    g_dirty_y0 = VK3D_ATLAS_H; g_dirty_y1 = 0;
+    build_palette(&b);
+
+    int sky_repeats = mem_r16(c, G_SKY_REPEATS);
+    int sky_w = mem_r16(c, G_SKY_WIDTH), sky_h = mem_r16(c, G_SKY_HEIGHT);
+    double aspect = view->pure ? (double)VIEW_W / VIEW_H : view->aspect;
+    double fx = view->pure ? focal_x : focal_x * PIXEL_ASPECT;
+    const AtlasPic *sky = NULL;
+
+    for (int attempt = 0; attempt < 2; attempt++) {
+        g_vert_cnt = g_item_cnt = 0;
+        g_glass_cnt = 0;
+        if (sky_repeats) sky = atlas_picture(c, TEX_SKY, 0, 0, mem_r32(c, G_SKY_PTR), sky_w, sky_h, sky_w);
+        VkVert3D *v = new_background_quad();
+        if (!v) return false;
+        static const P3 screen[4] = { {-1, -1, 0}, {1, -1, 0}, {1, 1, 0}, {-1, 1, 0} };
+        static const float no_uv[4][2] = { {0} };
+        fill_quad(v, screen, no_uv, NULL, VF_SKY);
+        add_tiles(&b, VIEW_H / 2.0 * aspect * 1.25 / fx);
+        if (!g_atlas_full) break;
+        /* Pictures of an earlier state of the map fill the atlas: start over with those in view */
+        atlas_reset();
+    }
+
+    qsort(g_items, g_item_cnt, sizeof(*g_items), cmp_item);
+    for (uint32_t i = 0; i < g_item_cnt; i++) {
+        VkVert3D *v = new_background_quad();
+        if (!v) return false;
+        memcpy(v, g_items[i].v, sizeof(g_items[i].v));
+    }
+
+    if (new_map) {
+        fprintf(stderr, "[3D-VK] Map %u: %dx%d, square %d, walls %d high, %u things, sky %dx%d x%d\n",
+                map_nr, b.map_w, b.map_h, b.square / 2, b.wall_h / 2, g_item_cnt, sky ? sky_w : 0, sky ? sky_h : 0, sky_repeats);
+    }
+
+    /* The heading is at the left edge of the original's view of the sky, not in its middle. Its columns
+       start a bit late, too (only matters when comparing pixels). */
+    double sky_per_rad = sky_repeats * sky_w / (2.0 * M_PI);
+    double sky_u = (atan(VIEW_W / 2.0 / focal_x) - (view->pure ? 1.4 / focal_x : 0.0) - angle * 2.0 * M_PI / ANGLE_FULL) * sky_per_rad;
+
+    const float push[5][4] = {
+        { (float)(2.0 * fx / (VIEW_H * aspect)), (float)(2.0 * b.focal_y / VIEW_H), (float)(2.0 * horizon / VIEW_H),
+          view->pure ? (float)NEAR_LIMIT : 8.0f },
+        { (float)cos(b.turn), (float)sin(b.turn), view->filter_linear ? 1.0f : 0.0f, view->pure ? 1.0f : 0.0f },
+        { sky ? (float)fmod(sky_u, sky_w) : 0.0f, (float)sky_per_rad, (float)(int16_t)mem_r16(c, G_SKY_RISE), (float)b.focal_y },
+        { sky ? sky->x : 0.0f, sky ? sky->y : 0.0f, sky ? sky->w : 0.0f, sky ? sky->h : 0.0f },
+        { mem_r8(c, G_SKY_COLOR), mem_r8(c, G_GROUND_COLOR), colour_above_sky(c, sky, view->pure), 0.0f },
+    };
+    memcpy(out_scene->push, push, sizeof(push));
+    out_scene->verts = g_verts;
+    out_scene->vert_count = g_vert_cnt;
+    out_scene->atlas = g_atlas;
+    out_scene->dirty_y0 = g_dirty_y0;
+    out_scene->dirty_y1 = g_dirty_y1;
+    out_scene->palette = g_palette_rows;
     return true;
 }
 
-static void atlas_clamp_border(int ax, int ay, int w, int h) {
-    for (int x = 0; x < w; x++) {
-        g_atlas_buf[(ay - 1) * ATLAS_W + (ax + x)] = g_atlas_buf[ay * ATLAS_W + (ax + x)];
-        g_atlas_buf[(ay + h) * ATLAS_W + (ax + x)] = g_atlas_buf[(ay + h - 1) * ATLAS_W + (ax + x)];
-    }
-    for (int y = -1; y <= h; y++) {
-        g_atlas_buf[(ay + y) * ATLAS_W + (ax - 1)] = g_atlas_buf[(ay + y) * ATLAS_W + ax];
-        g_atlas_buf[(ay + y) * ATLAS_W + (ax + w)] = g_atlas_buf[(ay + y) * ATLAS_W + (ax + w - 1)];
-    }
-}
-
-static AtlasRect atlas_blit_indexed(CPU *c, const uint32_t *pal, uint32_t ptr,
-                                    int w, int h, int stride, bool col_major, bool transparent_zero) {
-    AtlasRect r;
-    memset(&r, 0, sizeof(r));
-    if (ptr == 0u || w <= 0 || h <= 0) return r;
-    int ax = 0, ay = 0;
-    if (!atlas_alloc(w, h, &ax, &ay)) return r;
-
-    for (int y = 0; y < h; y++) {
-        for (int x = 0; x < w; x++) {
-            uint32_t addr = col_major ? (ptr + (uint32_t)(x * stride + y))
-                                      : (ptr + (uint32_t)(y * stride + x));
-            uint8_t idx = (addr < c->mem_size) ? mem_r8(c, addr) : 0u;
-            uint32_t col = pal[idx];
-            if (transparent_zero && idx == 0u) col = 0x00000000u;
-            g_atlas_buf[(ay + y) * ATLAS_W + (ax + x)] = col;
-        }
-    }
-    atlas_clamp_border(ax, ay, w, h);
-    r.u0 = ((float)ax + 0.5f) / (float)ATLAS_W;
-    r.v0 = ((float)ay + 0.5f) / (float)ATLAS_H;
-    r.u1 = ((float)(ax + w) - 0.5f) / (float)ATLAS_W;
-    r.v1 = ((float)(ay + h) - 0.5f) / (float)ATLAS_H;
-    r.w = w; r.h = h; r.valid = true;
-    return r;
-}
-
-static void push_vert(VkVert3D **buf, uint32_t *cnt, uint32_t *cap,
-                      float x, float y, float z, float u, float v, float shade) {
-    if (*cnt >= *cap) {
-        uint32_t ncap = (*cap == 0) ? 16384u : (*cap * 2u);
-        *buf = (VkVert3D *)realloc(*buf, (size_t)ncap * sizeof(VkVert3D));
-        *cap = ncap;
-    }
-    VkVert3D *vt = &(*buf)[(*cnt)++];
-    vt->x = x; vt->y = y; vt->z = z;
-    vt->u = u; vt->v = v; vt->shade = shade;
-}
-
-static void push_quad(VkVert3D **buf, uint32_t *cnt, uint32_t *cap,
-                      float x0, float y0, float z0, float u0, float v0,
-                      float x1, float y1, float z1, float u1, float v1,
-                      float x2, float y2, float z2, float u2, float v2,
-                      float x3, float y3, float z3, float u3, float v3,
-                      float shade) {
-    push_vert(buf, cnt, cap, x0, y0, z0, u0, v0, shade);
-    push_vert(buf, cnt, cap, x1, y1, z1, u1, v1, shade);
-    push_vert(buf, cnt, cap, x2, y2, z2, u2, v2, shade);
-    push_vert(buf, cnt, cap, x0, y0, z0, u0, v0, shade);
-    push_vert(buf, cnt, cap, x2, y2, z2, u2, v2, shade);
-    push_vert(buf, cnt, cap, x3, y3, z3, u3, v3, shade);
-}
-
-static void mat4_mul(float out[16], const float a[16], const float b[16]) {
-    float r[16];
-    for (int col = 0; col < 4; col++) {
-        for (int row = 0; row < 4; row++) {
-            r[col * 4 + row] = a[0 * 4 + row] * b[col * 4 + 0] +
-                               a[1 * 4 + row] * b[col * 4 + 1] +
-                               a[2 * 4 + row] * b[col * 4 + 2] +
-                               a[3 * 4 + row] * b[col * 4 + 3];
-        }
-    }
-    memcpy(out, r, sizeof(r));
-}
-
-/* Vulkan perspective projection (Y flipped for Vulkan NDC, depth [0..1]) */
-static void mat4_perspective_vk(float m[16], float fovy_rad, float aspect, float znear, float zfar) {
-    memset(m, 0, 16 * sizeof(float));
-    float f = 1.0f / tanf(fovy_rad * 0.5f);
-    m[0]  = f / aspect;
-    m[5]  = -f; /* Vulkan clip space Y points down */
-    m[10] = zfar / (znear - zfar);
-    m[11] = -1.0f;
-    m[14] = (znear * zfar) / (znear - zfar);
-}
-
-static void mat4_lookat(float m[16], float ex, float ey, float ez,
-                        float fx, float fy, float fz) {
-    /* Right = normalize(cross(forward, up=(0,1,0))) */
-    float rx = -fz, ry = 0.0f, rz = fx;
-    float rl = sqrtf(rx * rx + rz * rz);
-    if (rl < 1e-6f) { rx = 1.0f; rz = 0.0f; } else { rx /= rl; rz /= rl; }
-    /* Up = cross(right, forward) */
-    float ux = ry * fz - rz * fy;
-    float uy = rz * fx - rx * fz;
-    float uz = rx * fy - ry * fx;
-
-    memset(m, 0, 16 * sizeof(float));
-    m[0] = rx;  m[4] = ry;  m[8]  = rz;  m[12] = -(rx * ex + ry * ey + rz * ez);
-    m[1] = ux;  m[5] = uy;  m[9]  = uz;  m[13] = -(ux * ex + uy * ey + uz * ez);
-    m[2] = -fx; m[6] = -fy; m[10] = -fz; m[14] =  (fx * ex + fy * ey + fz * ez);
-    m[15] = 1.0f;
-}
-
-static void rebuild_atlas(CPU *c, const uint32_t *world_pal, const uint32_t *sky_pal, uint32_t anim_tick) {
-    atlas_reset();
-
-    /* 1. Floors & Ceilings (64x64 packed into 256-wide buffers, descriptors at 0x3501D4 + i*80 + frame*10) */
-    uint32_t floors_ptr = mem_r32(c, G_FLOORS_PTR);
-    uint16_t nr_floors  = mem_r16(c, G_FLOOR_COUNT);
-    if (nr_floors > 250u) nr_floors = 250u;
-    for (uint16_t i = 0; i < nr_floors; i++) {
-        uint8_t nframes = 1u;
-        if (floors_ptr != 0u && floors_ptr + (uint32_t)i * 10u + 5u < c->mem_size) {
-            nframes = mem_r8(c, floors_ptr + (uint32_t)i * 10u + 4u);
-            if (nframes == 0u || nframes > 8u) nframes = 1u;
-        }
-        uint32_t frame = (nframes > 1u) ? (anim_tick % nframes) : 0u;
-        uint32_t desc  = G_FLOOR_TEXTURES + (uint32_t)i * 80u + frame * 10u;
-        uint16_t off_x = mem_r16(c, desc + 0u);
-        uint32_t fhnd  = mem_r32(c, desc + 6u);
-        uint32_t base  = handle_to_ptr(c, fhnd);
-        if (base == 0u && frame != 0u) {
-            desc  = G_FLOOR_TEXTURES + (uint32_t)i * 80u;
-            off_x = mem_r16(c, desc + 0u);
-            fhnd  = mem_r32(c, desc + 6u);
-            base  = handle_to_ptr(c, fhnd);
-        }
-        if (base != 0u) {
-            uint32_t aligned = (base + 0x100u) & ~0xFFu;
-            /* Pixel (x,y) is stored at aligned + off_x + (63 - y) + x * 256 */
-            int ax = 0, ay = 0;
-            if (atlas_alloc(64, 64, &ax, &ay)) {
-                for (int y = 0; y < 64; y++) {
-                    for (int x = 0; x < 64; x++) {
-                        uint32_t addr = aligned + (uint32_t)off_x + (uint32_t)(63 - y) + (uint32_t)(x * 256);
-                        uint8_t idx = (addr < c->mem_size) ? mem_r8(c, addr) : 0u;
-                        g_atlas_buf[(ay + y) * ATLAS_W + (ax + x)] = world_pal[idx];
-                    }
-                }
-                atlas_clamp_border(ax, ay, 64, 64);
-                g_floor_uv[i + 1].u0 = ((float)ax + 0.5f) / (float)ATLAS_W;
-                g_floor_uv[i + 1].v0 = ((float)ay + 0.5f) / (float)ATLAS_H;
-                g_floor_uv[i + 1].u1 = ((float)(ax + 64) - 0.5f) / (float)ATLAS_W;
-                g_floor_uv[i + 1].v1 = ((float)(ay + 64) - 0.5f) / (float)ATLAS_H;
-                g_floor_uv[i + 1].w = 64; g_floor_uv[i + 1].h = 64; g_floor_uv[i + 1].valid = true;
-            }
-        }
-    }
-
-    /* 2. Walls (permanent offset table: LAB_data + mem_r32(0x3500E4 + i*4), descriptors at 0x34A8EC + i*36 + frame*4) */
-    uint32_t lab_ptr  = handle_to_ptr(c, mem_r32(c, G_LABDATA_HANDLE));
-    uint16_t nr_walls = mem_r16(c, G_WALL_COUNT);
-    if (nr_walls > 250u) nr_walls = 250u;
-    if (lab_ptr != 0u && lab_ptr < c->mem_size) {
-        for (uint16_t i = 0; i < nr_walls; i++) {
-            uint32_t wptr = lab_ptr + mem_r32(c, G_WALL_OFFSETS + (uint32_t)i * 4u);
-            if (wptr == 0u || wptr + 16u >= c->mem_size) continue;
-            uint16_t ww = mem_r16(c, wptr + 10u);
-            uint16_t wh = mem_r16(c, wptr + 12u);
-            if (ww == 0u || wh == 0u || ww > 256u || wh > 256u) continue;
-            uint8_t state = mem_r8(c, G_WALL_STATE + (uint32_t)(i + 1));
-            uint8_t nframes = mem_r8(c, wptr + 6u);
-            if (nframes == 0u || nframes > 8u) nframes = 1u;
-            uint32_t frame = (state == 2u || state >= 4u) ? 8u : ((nframes > 1u) ? (anim_tick % nframes) : 0u);
-            uint32_t tdesc = mem_r32(c, G_WALL_TEXTURES + (uint32_t)i * 36u + frame * 4u);
-            if (tdesc == 0u) tdesc = mem_r32(c, G_WALL_TEXTURES + (uint32_t)i * 36u);
-            if (tdesc == 0u || tdesc + 10u >= c->mem_size) continue;
-            uint16_t toff = mem_r16(c, tdesc);
-            uint32_t thnd = mem_r32(c, tdesc + 6u);
-            uint32_t base = handle_to_ptr(c, thnd);
-            if (base == 0u) continue;
-            uint32_t tptr = base + toff;
-            g_wall_uv[i + 1] = atlas_blit_indexed(c, world_pal, tptr, (int)ww, (int)wh, 256, true, true);
-        }
-    }
-
-    /* 3. 3D Objects (Objects_ptr at 0x34A4AA, 16 bytes each; 0-based descriptor ptr table at 0x34EBF4 + i*32 + frame*4!) */
-    uint32_t objs_ptr = mem_r32(c, G_OBJECTS_PTR);
-    uint16_t nr_objs  = mem_r16(c, G_OBJECT_COUNT);
-    if (nr_objs > 250u) nr_objs = 250u;
-    if (objs_ptr != 0u && objs_ptr < c->mem_size) {
-        for (uint16_t i = 0; i < nr_objs; i++) {
-            uint32_t optr = objs_ptr + (uint32_t)i * 16u;
-            uint8_t  nframes = mem_r8(c, optr + 6u);
-            if (nframes == 0u || nframes > 8u) nframes = 1u;
-            uint32_t frame = (nframes > 1u) ? (anim_tick % nframes) : 0u;
-            uint32_t tdesc = mem_r32(c, G_OBJECT_TEXTURES + (uint32_t)i * 32u + frame * 4u);
-            if (tdesc == 0u) tdesc = mem_r32(c, G_OBJECT_TEXTURES + (uint32_t)i * 32u);
-            if (tdesc == 0u || tdesc + 10u >= c->mem_size) continue;
-            uint16_t toff = mem_r16(c, tdesc + 0u);
-            uint16_t th   = mem_r16(c, tdesc + 2u);
-            uint16_t tw   = mem_r16(c, tdesc + 4u);
-            uint32_t thnd = mem_r32(c, tdesc + 6u);
-            if (tw == 0u || th == 0u || tw > 256u || th > 256u) continue;
-            uint32_t base = handle_to_ptr(c, thnd);
-            if (base != 0u) {
-                g_obj_uv[i + 1] = atlas_blit_indexed(c, world_pal, base + toff, (int)tw, (int)th, 256, true, true);
-            }
-        }
-    }
-
-    /* 4. Sky Background Panorama (0x34A4D2, width 0x34A4D6, height 0x34A4D8) */
-    uint32_t bg_ptr = mem_r32(c, G_SKY_PTR);
-    uint16_t bg_w   = mem_r16(c, G_SKY_WIDTH);
-    uint16_t bg_h   = mem_r16(c, G_SKY_HEIGHT);
-    if (bg_ptr != 0u && bg_w > 0u && bg_h > 0u && bg_w <= 1024u && bg_h <= 512u) {
-        g_sky_uv = atlas_blit_indexed(c, sky_pal, bg_ptr, (int)bg_w, (int)bg_h, (int)bg_w, false, false);
-        /* Sample average lower-horizon color of sky panorama so atmospheric fog blends seamlessly */
-        double sr = 0.0, sg = 0.0, sb = 0.0;
-        int scnt = 0;
-        int hy = (bg_h > 8) ? (bg_h - 6) : (bg_h / 2);
-        for (int x = 0; x < (int)bg_w; x += 4) {
-            uint32_t addr = bg_ptr + (uint32_t)(hy * bg_w + x);
-            uint8_t idx = (addr < c->mem_size) ? mem_r8(c, addr) : 0u;
-            uint32_t col = sky_pal[idx];
-            sr += (double)((col >> 16) & 0xFFu);
-            sg += (double)((col >>  8) & 0xFFu);
-            sb += (double)( col        & 0xFFu);
-            scnt++;
-        }
-        if (scnt > 0) {
-            g_sky_horizon_r = (float)(sr / (scnt * 255.0));
-            g_sky_horizon_g = (float)(sg / (scnt * 255.0));
-            g_sky_horizon_b = (float)(sb / (scnt * 255.0));
-        }
-    }
-
-    vk_renderer_upload_atlas(g_atlas_buf, ATLAS_W, ATLAS_H);
-}
-
-bool albion_3d_build_scene(CPU *c, const uint32_t *palette,
-                           float pitch_rad, float aspect, bool filter_linear,
-                           VkScene3D *out_scene) {
-    memset(out_scene, 0, sizeof(*out_scene));
-    if (!c || !palette) return false;
-
-    uint16_t map_nr = mem_r16(c, G_MAP_NR);
-    uint32_t map_hdr = handle_to_ptr(c, mem_r32(c, G_MAP_HANDLE));
-    if (map_hdr == 0u || map_hdr + 8u >= c->mem_size) return false;
-    uint16_t map_w  = mem_r8(c, map_hdr + 4u);
-    uint16_t map_h  = mem_r8(c, map_hdr + 5u);
-    uint16_t sq_sz  = mem_r16(c, G_SQUARE3D_SIZE);
-    uint16_t wall_h_raw = mem_r16(c, G_WALL3D_HEIGHT);
-    uint16_t cam_h_raw  = mem_r16(c, G_CAM3D_HEIGHT);
-    uint32_t tiles_ptr  = mem_r32(c, G_MAP3D_TILES_PTR);
-
-    if (map_w == 0u || map_h == 0u || sq_sz == 0u || tiles_ptr == 0u || tiles_ptr >= c->mem_size) {
-        return false;
-    }
-
-    /* Build effective 3D world palette through Albion's live 3D Shade Table (handle at 0x3511B4).
-       Albion animates 3D water, fountains, and lava by cycling entries inside this shade table! */
-    uint32_t world_pal[256];
-    uint32_t shade_base = handle_to_ptr(c, mem_r32(c, G_SHADE_TABLE_HANDLE));
-    uint32_t shade_tbl  = (shade_base != 0u) ? ((shade_base + 0x100u) & ~0xFFu) : 0u;
-    uint32_t shade_row  = shade_tbl;
-    if (shade_tbl != 0u && shade_tbl + 63u * 256u < c->mem_size) {
-        int id0 = 0, id62 = 0;
-        for (int i = 1; i < 64; i++) {
-            if (mem_r8(c, shade_tbl + (uint32_t)i) == (uint8_t)i) id0++;
-            if (mem_r8(c, shade_tbl + 62u * 256u + (uint32_t)i) == (uint8_t)i) id62++;
-        }
-        if (id62 > id0) shade_row = shade_tbl + 62u * 256u;
-    }
-    uint32_t phash = 2166136261u;
-    for (int i = 0; i < 256; i++) {
-        uint8_t mapped = (shade_row != 0u && shade_row + (uint32_t)i < c->mem_size)
-                         ? mem_r8(c, shade_row + (uint32_t)i) : (uint8_t)i;
-        world_pal[i] = palette[mapped];
-        phash = (phash ^ world_pal[i] ^ palette[i]) * 16777619u;
-    }
-    uint32_t anim_tick = SDL_GetTicks() / 160u;
-    if (map_nr != g_cached_map_nr || phash != g_cached_pal_hash || anim_tick != g_cached_anim_tick) {
-        bool new_map = (map_nr != g_cached_map_nr);
-        g_cached_map_nr = map_nr;
-        g_cached_pal_hash = phash;
-        g_cached_anim_tick = anim_tick;
-        rebuild_atlas(c, world_pal, palette, anim_tick);
-        if (new_map) {
-            int nf = 0, nw = 0, no = 0;
-            for (int i = 1; i < 256; i++) {
-                if (g_floor_uv[i].valid) nf++;
-                if (g_wall_uv[i].valid)  nw++;
-                if (g_obj_uv[i].valid)   no++;
-            }
-            fprintf(stderr, "[3D-VK] Map %u (%ux%u, sq=%u, wh=%u): floors=%d walls=%d objs=%d sky=%d shade_row=%u\n",
-                    map_nr, map_w, map_h, sq_sz, wall_h_raw, nf, nw, no, g_sky_uv.valid ? 1 : 0,
-                    (shade_tbl != 0u) ? ((shade_row - shade_tbl) / 256u) : 0u);
-        }
-    }
-
-    float inv_sq = 1.0f / (float)sq_sz;
-    float wall_h = (wall_h_raw > 0u) ? ((float)wall_h_raw * inv_sq) : 0.72f;
-    float cam_x  = (float)(mem_r32(c, G_CAM3D_X) >> 16) * inv_sq;
-    float cam_y  = (cam_h_raw > 0u) ? ((float)cam_h_raw * inv_sq) : 0.34f;
-    float y3dm   = (float)mem_r32(c, G_CAM3D_Y) * inv_sq;
-    float cam_z  = (float)map_h - y3dm;
-
-    uint32_t ang_raw = (mem_r32(c, G_CAM3D_ANGLE) >> 16) & 0x3FFFu;
-    float yaw = (float)ang_raw * (2.0f * (float)M_PI / 16384.0f);
-
-    float cp = cosf(pitch_rad), sp = sinf(pitch_rad);
-    float fx = -sinf(yaw) * cp;
-    float fy =  sp;
-    float fz = -cosf(yaw) * cp;
-
-    /* Camera horizontal right vector for upright billboards */
-    float rx = cosf(yaw);
-    float rz = -sinf(yaw);
-
-    float proj[16], view[16], sky_view[16];
-    /* 48 deg vertical FOV (~78 deg horizontal at 16:9) matches original Albion vertical proportions without edge fisheye */
-    mat4_perspective_vk(proj, 48.0f * (float)M_PI / 180.0f, aspect > 0.1f ? aspect : 1.777f, 0.04f, 64.0f);
-    mat4_lookat(view, cam_x, cam_y, cam_z, fx, fy, fz);
-    mat4_lookat(sky_view, 0.0f, 0.0f, 0.0f, fx, fy, fz);
-    mat4_mul(out_scene->mvp, proj, view);
-    mat4_mul(out_scene->sky_mvp, proj, sky_view);
-
-    /* Atmospheric horizon fog matched to the actual sky panorama (no harsh whiteout!) */
-    if (g_sky_uv.valid) {
-        out_scene->fog_r = g_sky_horizon_r;
-        out_scene->fog_g = g_sky_horizon_g;
-        out_scene->fog_b = g_sky_horizon_b;
-    } else {
-        out_scene->fog_r = 0.05f;
-        out_scene->fog_g = 0.05f;
-        out_scene->fog_b = 0.07f;
-    }
-    out_scene->fog_dist = 30.0f;
-    out_scene->cam_x = cam_x; out_scene->cam_y = cam_y; out_scene->cam_z = cam_z;
-    out_scene->filter_linear = filter_linear;
-
-    /* ---- Build Sky Cylinder (always surrounds camera, supports full +-85 deg look up/down) ---- */
-    g_sky_cnt = 0;
-    if (g_sky_uv.valid) {
-        const int segs = 32;
-        const float R = 30.0f;
-        const float y_bot = -0.35f;
-        const float y_top = 24.0f;
-        const float repeats = 4.0f;
-        float du = (g_sky_uv.u1 - g_sky_uv.u0);
-        /* Repeat sky panorama 4x around 360 deg (~90 deg/tile) so mountains & clouds keep 1:1 aspect ratio */
-        for (int s = 0; s < segs; s++) {
-            float a0 = (float)s * (2.0f * (float)M_PI / (float)segs);
-            float a1 = (float)(s + 1) * (2.0f * (float)M_PI / (float)segs);
-            float x0 = -sinf(a0) * R, z0 = -cosf(a0) * R;
-            float x1 = -sinf(a1) * R, z1 = -cosf(a1) * R;
-            float t0 = fmodf((float)s * repeats / (float)segs, 1.0f);
-            float t1 = t0 + repeats / (float)segs;
-            if (t1 > 1.0f) t1 = 1.0f;
-            float u0 = g_sky_uv.u0 + t0 * du;
-            float u1 = g_sky_uv.u0 + t1 * du;
-            push_quad(&g_sky_verts, &g_sky_cnt, &g_sky_cap,
-                      x0, y_top, z0, u0, g_sky_uv.v0,
-                      x1, y_top, z1, u1, g_sky_uv.v0,
-                      x1, y_bot, z1, u1, g_sky_uv.v1,
-                      x0, y_bot, z0, u0, g_sky_uv.v1, 1.0f);
-            /* Lower horizon skirt so looking down past map edge blends cleanly */
-            push_quad(&g_sky_verts, &g_sky_cnt, &g_sky_cap,
-                      x0, y_bot, z0, u0, g_sky_uv.v1,
-                      x1, y_bot, z1, u1, g_sky_uv.v1,
-                      x1, -12.0f, z1, u1, g_sky_uv.v1,
-                      x0, -12.0f, z0, u0, g_sky_uv.v1, 1.0f);
-            /* Zenith cap so looking straight up (+85 deg) shows top sky color seamlessly */
-            push_vert(&g_sky_verts, &g_sky_cnt, &g_sky_cap, 0.0f, y_top + 6.0f, 0.0f, g_sky_uv.u0, g_sky_uv.v0, 1.0f);
-            push_vert(&g_sky_verts, &g_sky_cnt, &g_sky_cap, x0,   y_top,        z0,   u0,          g_sky_uv.v0, 1.0f);
-            push_vert(&g_sky_verts, &g_sky_cnt, &g_sky_cap, x1,   y_top,        z1,   u1,          g_sky_uv.v0, 1.0f);
-        }
-    }
-
-    /* ---- Build 3D World Geometry around camera (radius = 28 tiles for blazing speed) ---- */
-    g_world_cnt = 0;
-    int cx = (int)cam_x, cz = (int)cam_z;
-    int x_min = cx - 28; if (x_min < 0) x_min = 0;
-    int x_max = cx + 28; if (x_max >= (int)map_w) x_max = (int)map_w - 1;
-    int z_min = cz - 28; if (z_min < 0) z_min = 0;
-    int z_max = cz + 28; if (z_max >= (int)map_h) z_max = (int)map_h - 1;
-
-    uint32_t grp_ptr  = mem_r32(c, G_OBJECT_GROUPS_PTR);
-    uint16_t nr_grps  = mem_r16(c, G_OBJECT_GROUP_COUNT);
-    uint32_t objs_ptr = mem_r32(c, G_OBJECTS_PTR);
-    uint16_t nr_objs  = mem_r16(c, G_OBJECT_COUNT);
-
-    for (int ty = z_min; ty <= z_max; ty++) {
-        for (int tx = x_min; tx <= x_max; tx++) {
-            uint32_t off = (uint32_t)(ty * map_w + tx) * 3u;
-            if (tiles_ptr + off + 3u >= c->mem_size) continue;
-            uint8_t b0 = mem_r8(c, tiles_ptr + off + 0u); /* wall (>=101) or obj_group (1..99) */
-            uint8_t fl = mem_r8(c, tiles_ptr + off + 1u); /* floor (1-based) */
-            uint8_t cl = mem_r8(c, tiles_ptr + off + 2u); /* ceiling (1-based) */
-
-            float x0 = (float)tx, x1 = (float)(tx + 1);
-            float z0 = (float)ty, z1 = (float)(ty + 1);
-
-            /* Floor quad */
-            if (fl > 0u && fl < 256u && g_floor_uv[fl].valid) {
-                AtlasRect uv = g_floor_uv[fl];
-                push_quad(&g_world_verts, &g_world_cnt, &g_world_cap,
-                          x0, 0.0f, z0, uv.u0, uv.v0,
-                          x1, 0.0f, z0, uv.u1, uv.v0,
-                          x1, 0.0f, z1, uv.u1, uv.v1,
-                          x0, 0.0f, z1, uv.u0, uv.v1, 1.0f);
-            }
-            /* Ceiling quad */
-            if (cl > 0u && cl < 256u && g_floor_uv[cl].valid) {
-                AtlasRect uv = g_floor_uv[cl];
-                push_quad(&g_world_verts, &g_world_cnt, &g_world_cap,
-                          x0, wall_h, z1, uv.u0, uv.v0,
-                          x1, wall_h, z1, uv.u1, uv.v0,
-                          x1, wall_h, z0, uv.u1, uv.v1,
-                          x0, wall_h, z0, uv.u0, uv.v1, 0.88f);
-            }
-            /* Wall block (b0 >= 101 => 1-based wall index = b0 - 100) */
-            if (b0 >= 101u) {
-                uint8_t wi = (uint8_t)(b0 - 100u);
-                if (g_wall_uv[wi].valid) {
-                    AtlasRect uv = g_wall_uv[wi];
-                    /* Only emit faces adjacent to non-wall tiles for huge speedup & zero Z-fighting */
-                    bool n_wall = (ty > 0)        && (mem_r8(c, tiles_ptr + ((ty - 1) * map_w + tx) * 3u) >= 101u);
-                    bool s_wall = (ty + 1 < map_h)&& (mem_r8(c, tiles_ptr + ((ty + 1) * map_w + tx) * 3u) >= 101u);
-                    bool w_wall = (tx > 0)        && (mem_r8(c, tiles_ptr + (ty * map_w + (tx - 1)) * 3u) >= 101u);
-                    bool e_wall = (tx + 1 < map_w)&& (mem_r8(c, tiles_ptr + (ty * map_w + (tx + 1)) * 3u) >= 101u);
-                    if (!n_wall) {
-                        push_quad(&g_world_verts, &g_world_cnt, &g_world_cap,
-                                  x1, wall_h, z0, uv.u0, uv.v0,
-                                  x0, wall_h, z0, uv.u1, uv.v0,
-                                  x0, 0.0f,   z0, uv.u1, uv.v1,
-                                  x1, 0.0f,   z0, uv.u0, uv.v1, 1.00f);
-                    }
-                    if (!s_wall) {
-                        push_quad(&g_world_verts, &g_world_cnt, &g_world_cap,
-                                  x0, wall_h, z1, uv.u0, uv.v0,
-                                  x1, wall_h, z1, uv.u1, uv.v0,
-                                  x1, 0.0f,   z1, uv.u1, uv.v1,
-                                  x0, 0.0f,   z1, uv.u0, uv.v1, 0.94f);
-                    }
-                    if (!w_wall) {
-                        push_quad(&g_world_verts, &g_world_cnt, &g_world_cap,
-                                  x0, wall_h, z0, uv.u0, uv.v0,
-                                  x0, wall_h, z1, uv.u1, uv.v0,
-                                  x0, 0.0f,   z1, uv.u1, uv.v1,
-                                  x0, 0.0f,   z0, uv.u0, uv.v1, 0.84f);
-                    }
-                    if (!e_wall) {
-                        push_quad(&g_world_verts, &g_world_cnt, &g_world_cap,
-                                  x1, wall_h, z1, uv.u0, uv.v0,
-                                  x1, wall_h, z0, uv.u1, uv.v0,
-                                  x1, 0.0f,   z0, uv.u1, uv.v1,
-                                  x1, 0.0f,   z1, uv.u0, uv.v1, 0.86f);
-                    }
-                }
-            } else if (b0 >= 1u && b0 <= nr_grps && grp_ptr != 0u && objs_ptr != 0u) {
-                /* 3D Object Group (66 bytes: 2 bytes automap + 8 sub-objects * 8 bytes each) */
-                uint32_t gaddr = grp_ptr + (uint32_t)(b0 - 1u) * 66u + 2u;
-                for (int k = 0; k < 8; k++) {
-                    if (gaddr + (uint32_t)k * 8u + 8u >= c->mem_size) break;
-                    int16_t  ox = (int16_t)mem_r16(c, gaddr + (uint32_t)k * 8u + 0u);
-                    int16_t  oz = (int16_t)mem_r16(c, gaddr + (uint32_t)k * 8u + 2u);
-                    int16_t  oy = (int16_t)mem_r16(c, gaddr + (uint32_t)k * 8u + 4u);
-                    uint16_t on = mem_r16(c, gaddr + (uint32_t)k * 8u + 6u);
-                    if (on == 0u || on > nr_objs || on >= 256u || !g_obj_uv[on].valid) continue;
-                    uint32_t optr = objs_ptr + (uint32_t)(on - 1u) * 16u;
-                    uint8_t obj_flags = mem_r8(c, optr + 0u);
-                    float ww = (float)mem_r16(c, optr + 12u) * inv_sq;
-                    float wh = (float)mem_r16(c, optr + 14u) * inv_sq;
-                    if (ww < 0.02f || wh < 0.02f) continue;
-
-                    float wx = x0 + (float)ox * inv_sq;
-                    float wz = z1 - (float)oz * inv_sq;
-                    float wy = (float)oy * inv_sq;
-                    float hw = ww * 0.5f;
-                    AtlasRect uv = g_obj_uv[on];
-                    if (obj_flags & 0x04u) {
-                        /* OBJECT_DISTORT_HORIZ: flat horizontal quad (lamppost canopies, rugs, grates, puddles, table tops).
-                           Align elevated canopies with camera yaw so round discs stay centered without diagonal corner skew;
-                           keep floor/ground decals axis-aligned with room tiles. */
-                        float hd = wh * 0.5f;
-                        float hy = wy;
-                        if (fabsf(hy) < 0.005f) hy += 0.004f;
-                        else if (fabsf(hy - wall_h) < 0.005f) hy -= 0.004f;
-                        if (hy > 0.12f) {
-                            float fx_h = -sinf(yaw), fz_h = -cosf(yaw);
-                            push_quad(&g_world_verts, &g_world_cnt, &g_world_cap,
-                                      wx - rx * hw + fx_h * hd, hy, wz - rz * hw + fz_h * hd, uv.u0, uv.v0,
-                                      wx + rx * hw + fx_h * hd, hy, wz + rz * hw + fz_h * hd, uv.u1, uv.v0,
-                                      wx + rx * hw - fx_h * hd, hy, wz + rz * hw - fz_h * hd, uv.u1, uv.v1,
-                                      wx - rx * hw - fx_h * hd, hy, wz - rz * hw - fz_h * hd, uv.u0, uv.v1, 1.0f);
-                        } else {
-                            push_quad(&g_world_verts, &g_world_cnt, &g_world_cap,
-                                      wx - hw, hy, wz - hd, uv.u0, uv.v0,
-                                      wx + hw, hy, wz - hd, uv.u1, uv.v0,
-                                      wx + hw, hy, wz + hd, uv.u1, uv.v1,
-                                      wx - hw, hy, wz + hd, uv.u0, uv.v1, 1.0f);
-                        }
-                    } else {
-                        /* Upright camera-facing billboard */
-                        push_quad(&g_world_verts, &g_world_cnt, &g_world_cap,
-                                  wx - rx * hw, wy + wh, wz - rz * hw, uv.u0, uv.v0,
-                                  wx + rx * hw, wy + wh, wz + rz * hw, uv.u1, uv.v0,
-                                  wx + rx * hw, wy,      wz + rz * hw, uv.u1, uv.v1,
-                                  wx - rx * hw, wy,      wz - rz * hw, uv.u0, uv.v1, 1.0f);
-                    }
-                }
-            }
-        }
-    }
-
-    /* ---- Dynamic 3D NPCs (0x34A4B2, count at 0x34A4B6) ---- */
-    uint32_t npc_ptr = mem_r32(c, G_NPCS3D_PTR);
-    uint16_t nr_npcs = mem_r16(c, G_NPCS3D_COUNT);
-    if (nr_npcs > 96u) nr_npcs = 96u;
-    if (npc_ptr != 0u && grp_ptr != 0u && objs_ptr != 0u) {
-        for (uint16_t i = 0; i < nr_npcs; i++) {
-            uint32_t na = npc_ptr + (uint32_t)i * 12u;
-            if (na + 12u >= c->mem_size) break;
-            uint32_t nx_raw = mem_r32(c, na + 0u);
-            uint32_t ny_raw = mem_r32(c, na + 4u);
-            uint16_t grp_nr = mem_r16(c, na + 8u);
-            if (grp_nr == 0u || grp_nr > nr_grps) continue;
-            uint32_t gaddr = grp_ptr + (uint32_t)(grp_nr - 1u) * 66u + 2u;
-            uint16_t on = mem_r16(c, gaddr + 6u);
-            if (on == 0u || on > nr_objs || on >= 256u || !g_obj_uv[on].valid) continue;
-            uint32_t optr = objs_ptr + (uint32_t)(on - 1u) * 16u;
-            float ww = (float)mem_r16(c, optr + 12u) * inv_sq;
-            float wh = (float)mem_r16(c, optr + 14u) * inv_sq;
-            if (ww < 0.02f || wh < 0.02f) continue;
-
-            float wx = (float)nx_raw * inv_sq;
-            float wz = (float)map_h - (float)ny_raw * inv_sq;
-            float hw = ww * 0.5f;
-            AtlasRect uv = g_obj_uv[on];
-            push_quad(&g_world_verts, &g_world_cnt, &g_world_cap,
-                      wx - rx * hw, wh,   wz - rz * hw, uv.u0, uv.v0,
-                      wx + rx * hw, wh,   wz + rz * hw, uv.u1, uv.v0,
-                      wx + rx * hw, 0.0f, wz + rz * hw, uv.u1, uv.v1,
-                      wx - rx * hw, 0.0f, wz - rz * hw, uv.u0, uv.v1, 1.0f);
-        }
-    }
-
-    out_scene->sky_verts        = g_sky_verts;
-    out_scene->sky_vert_count   = g_sky_cnt;
-    out_scene->world_verts      = g_world_verts;
-    out_scene->world_vert_count = g_world_cnt;
-    return (g_world_cnt > 0u);
-}
-
 void albion_3d_scene_shutdown(void) {
-    free(g_atlas_buf);   g_atlas_buf = NULL;
-    free(g_sky_verts);   g_sky_verts = NULL; g_sky_cap = 0; g_sky_cnt = 0;
-    free(g_world_verts); g_world_verts = NULL; g_world_cap = 0; g_world_cnt = 0;
-    g_cached_map_nr = 0xFFFFu;
+    free(g_atlas); g_atlas = NULL;
+    free(g_verts); g_verts = NULL; g_vert_cap = g_vert_cnt = 0;
+    free(g_items); g_items = NULL; g_item_cap = g_item_cnt = 0;
 }

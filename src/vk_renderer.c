@@ -2,6 +2,7 @@
 #include "spv_shaders.h"
 #include <SDL2/SDL_vulkan.h>
 #include <vulkan/vulkan.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,10 +18,19 @@ typedef struct {
 } Push2D;
 
 typedef struct {
-    float mvp[16];
-    float fog_color_dist[4];
-    float cam_pos_flags[4];
+    float v[5][4];
 } Push3D;
+
+/* Memory one 3D frame is handed over in: vertices, palette, changed atlas rows */
+typedef struct {
+    VkBuffer       buf;
+    VkDeviceMemory mem;
+    uint8_t       *map;
+} Frame3D;
+
+#define FRAME3D_PALETTE_OFF ((VkDeviceSize)MAX_3D_VERTS * sizeof(VkVert3D))
+#define FRAME3D_ATLAS_OFF   (FRAME3D_PALETTE_OFF + VK3D_PALETTE_W * VK3D_PALETTE_H * 4u)
+#define FRAME3D_SIZE        (FRAME3D_ATLAS_OFF + VK3D_ATLAS_W * VK3D_ATLAS_H)
 
 typedef struct {
     VkImage        img;
@@ -41,8 +51,6 @@ static VkPhysicalDevice g_phys = VK_NULL_HANDLE;
 static VkDevice         g_dev = VK_NULL_HANDLE;
 static uint32_t         g_qfam = 0;
 static VkQueue          g_queue = VK_NULL_HANDLE;
-static bool             g_has_aniso = false;
-static float            g_max_aniso = 1.0f;
 
 static VkSwapchainKHR   g_swap = VK_NULL_HANDLE;
 static VkFormat         g_swap_fmt = VK_FORMAT_B8G8R8A8_UNORM;
@@ -52,12 +60,8 @@ static VkImage          g_swap_imgs[8];
 static VkImageView      g_swap_views[8];
 static VkFramebuffer    g_fbs[8];
 
-static VkImage          g_depth_img = VK_NULL_HANDLE;
-static VkDeviceMemory   g_depth_mem = VK_NULL_HANDLE;
-static VkImageView      g_depth_view = VK_NULL_HANDLE;
-static VkFormat         g_depth_fmt = VK_FORMAT_D32_SFLOAT;
-
 static VkRenderPass     g_rp = VK_NULL_HANDLE;
+static VkRenderPass     g_rp_offscreen = VK_NULL_HANDLE;
 static VkCommandPool    g_cpool = VK_NULL_HANDLE;
 static VkCommandBuffer  g_cmds[MAX_FRAMES_IN_FLIGHT];
 static VkSemaphore      g_sem_avail[MAX_FRAMES_IN_FLIGHT];
@@ -68,11 +72,10 @@ static uint32_t         g_frame = 0;
 static VkDescriptorSetLayout g_dsl = VK_NULL_HANDLE;
 static VkDescriptorPool      g_dpool = VK_NULL_HANDLE;
 static VkDescriptorSet       g_ds_2d = VK_NULL_HANDLE;
-static VkDescriptorSet       g_ds_atlas_near = VK_NULL_HANDLE;
-static VkDescriptorSet       g_ds_atlas_lin = VK_NULL_HANDLE;
+static VkDescriptorSet       g_ds_3d = VK_NULL_HANDLE;
+static VkDescriptorSetLayout g_dsl_3d = VK_NULL_HANDLE;
 static VkSampler             g_samp_linear = VK_NULL_HANDLE;
-static VkSampler             g_samp_aniso_near = VK_NULL_HANDLE;
-static VkSampler             g_samp_aniso_lin = VK_NULL_HANDLE;
+static VkSampler             g_samp_nearest = VK_NULL_HANDLE;
 
 static VkPipelineLayout g_pl_2d = VK_NULL_HANDLE;
 static VkPipelineLayout g_pl_3d = VK_NULL_HANDLE;
@@ -81,11 +84,11 @@ static VkPipeline       g_pipe_overlay = VK_NULL_HANDLE;
 static VkPipeline       g_pipe_3d = VK_NULL_HANDLE;
 
 static VkDynTex         g_tex_2d;
-static VkDynTex         g_tex_atlas;
-
-static VkBuffer         g_vb_3d = VK_NULL_HANDLE;
-static VkDeviceMemory   g_vb_3d_mem = VK_NULL_HANDLE;
-static VkVert3D        *g_vb_3d_map = NULL;
+static VkImage          g_atlas_img, g_palette_img;
+static VkDeviceMemory   g_atlas_mem, g_palette_mem;
+static VkImageView      g_atlas_view, g_palette_view;
+static Frame3D          g_frame3d[MAX_FRAMES_IN_FLIGHT + 1]; /* The last one is for offscreen pictures */
+static int              g_atlas_y0 = VK3D_ATLAS_H, g_atlas_y1 = 0; /* Rows not yet handed to the GPU */
 
 static bool             g_ready = false;
 
@@ -162,28 +165,25 @@ static void destroy_dyntex(VkDynTex *t) {
     memset(t, 0, sizeof(*t));
 }
 
-static void update_descriptor(VkDescriptorSet ds, VkImageView view, VkSampler samp) {
+static void update_descriptor(VkDescriptorSet ds, uint32_t binding, VkImageView view, VkSampler samp) {
     VkDescriptorImageInfo ii = {0};
     ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     ii.imageView = view;
     ii.sampler = samp;
     VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
     w.dstSet = ds;
-    w.dstBinding = 0;
+    w.dstBinding = binding;
     w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     w.descriptorCount = 1;
     w.pImageInfo = &ii;
     vkUpdateDescriptorSets(g_dev, 1, &w, 0, NULL);
 }
 
-static bool ensure_dyntex(VkDynTex *t, int w, int h, VkDescriptorSet ds1, VkSampler s1,
-                          VkDescriptorSet ds2, VkSampler s2) {
-    if (t->valid && t->w == w && t->h == h) return true;
-    destroy_dyntex(t);
-
+/* A sampled picture in GPU memory, ready for the fragment shader */
+static bool create_texture(VkFormat fmt, int w, int h, VkImage *img, VkDeviceMemory *mem, VkImageView *view) {
     VkImageCreateInfo ici = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
     ici.imageType = VK_IMAGE_TYPE_2D;
-    ici.format = VK_FORMAT_B8G8R8A8_UNORM;
+    ici.format = fmt;
     ici.extent.width = (uint32_t)w;
     ici.extent.height = (uint32_t)h;
     ici.extent.depth = 1;
@@ -193,53 +193,63 @@ static bool ensure_dyntex(VkDynTex *t, int w, int h, VkDescriptorSet ds1, VkSamp
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
     ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (vkCreateImage(g_dev, &ici, NULL, &t->img) != VK_SUCCESS) return false;
+    if (vkCreateImage(g_dev, &ici, NULL, img) != VK_SUCCESS) return false;
 
     VkMemoryRequirements mr;
-    vkGetImageMemoryRequirements(g_dev, t->img, &mr);
+    vkGetImageMemoryRequirements(g_dev, *img, &mr);
     VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
     mai.allocationSize = mr.size;
     mai.memoryTypeIndex = find_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(g_dev, &mai, NULL, &t->mem) != VK_SUCCESS) return false;
-    vkBindImageMemory(g_dev, t->img, t->mem, 0);
+    if (vkAllocateMemory(g_dev, &mai, NULL, mem) != VK_SUCCESS) return false;
+    vkBindImageMemory(g_dev, *img, *mem, 0);
 
     VkImageViewCreateInfo vci = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
-    vci.image = t->img;
+    vci.image = *img;
     vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vci.format = VK_FORMAT_B8G8R8A8_UNORM;
+    vci.format = fmt;
     vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     vci.subresourceRange.levelCount = 1;
     vci.subresourceRange.layerCount = 1;
-    if (vkCreateImageView(g_dev, &vci, NULL, &t->view) != VK_SUCCESS) return false;
+    if (vkCreateImageView(g_dev, &vci, NULL, view) != VK_SUCCESS) return false;
 
-    size_t sz = (size_t)w * (size_t)h * 4u;
-    VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-    bci.size = sz;
-    bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-    if (vkCreateBuffer(g_dev, &bci, NULL, &t->staging) != VK_SUCCESS) return false;
-
-    VkMemoryRequirements bmr;
-    vkGetBufferMemoryRequirements(g_dev, t->staging, &bmr);
-    VkMemoryAllocateInfo bmai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
-    bmai.allocationSize = bmr.size;
-    bmai.memoryTypeIndex = find_mem_type(bmr.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (vkAllocateMemory(g_dev, &bmai, NULL, &t->staging_mem) != VK_SUCCESS) return false;
-    vkBindBufferMemory(g_dev, t->staging, t->staging_mem, 0);
-    vkMapMemory(g_dev, t->staging_mem, 0, sz, 0, &t->staging_map);
-    memset(t->staging_map, 0, sz);
-
-    /* Transition initial layout to SHADER_READ_ONLY_OPTIMAL */
     VkCommandBuffer cb = begin_oneshot();
-    cmd_img_barrier(cb, t->img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    cmd_img_barrier(cb, *img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                     0, VK_ACCESS_SHADER_READ_BIT,
                     VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     end_oneshot(cb);
+    return true;
+}
+
+/* A buffer the CPU writes (or reads) directly */
+static bool create_host_buffer(VkDeviceSize size, VkBufferUsageFlags usage,
+                               VkBuffer *buf, VkDeviceMemory *mem, void **map) {
+    VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    bci.size = size;
+    bci.usage = usage;
+    if (vkCreateBuffer(g_dev, &bci, NULL, buf) != VK_SUCCESS) return false;
+    VkMemoryRequirements mr;
+    vkGetBufferMemoryRequirements(g_dev, *buf, &mr);
+    VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    mai.allocationSize = mr.size;
+    mai.memoryTypeIndex = find_mem_type(mr.memoryTypeBits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (vkAllocateMemory(g_dev, &mai, NULL, mem) != VK_SUCCESS) return false;
+    vkBindBufferMemory(g_dev, *buf, *mem, 0);
+    return vkMapMemory(g_dev, *mem, 0, size, 0, map) == VK_SUCCESS;
+}
+
+static bool ensure_dyntex(VkDynTex *t, int w, int h, VkDescriptorSet ds, VkSampler samp) {
+    if (t->valid && t->w == w && t->h == h) return true;
+    destroy_dyntex(t);
+
+    if (!create_texture(VK_FORMAT_B8G8R8A8_UNORM, w, h, &t->img, &t->mem, &t->view)) return false;
+    size_t sz = (size_t)w * (size_t)h * 4u;
+    if (!create_host_buffer(sz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &t->staging, &t->staging_mem, &t->staging_map)) return false;
+    memset(t->staging_map, 0, sz);
 
     t->staging_size = sz;
     t->w = w; t->h = h; t->valid = true;
-    if (ds1 != VK_NULL_HANDLE) update_descriptor(ds1, t->view, s1);
-    if (ds2 != VK_NULL_HANDLE) update_descriptor(ds2, t->view, s2);
+    update_descriptor(ds, 0, t->view, samp);
     return true;
 }
 
@@ -268,9 +278,6 @@ static void destroy_swapchain(void) {
         g_swap_views[i] = VK_NULL_HANDLE;
     }
     g_swap_count = 0;
-    if (g_depth_view) { vkDestroyImageView(g_dev, g_depth_view, NULL); g_depth_view = VK_NULL_HANDLE; }
-    if (g_depth_img)  { vkDestroyImage(g_dev, g_depth_img, NULL);      g_depth_img  = VK_NULL_HANDLE; }
-    if (g_depth_mem)  { vkFreeMemory(g_dev, g_depth_mem, NULL);        g_depth_mem  = VK_NULL_HANDLE; }
     if (g_swap)       { vkDestroySwapchainKHR(g_dev, g_swap, NULL);    g_swap       = VK_NULL_HANDLE; }
 }
 
@@ -326,37 +333,6 @@ static bool create_swapchain(void) {
     if (g_swap_count > 8) g_swap_count = 8;
     vkGetSwapchainImagesKHR(g_dev, g_swap, &g_swap_count, g_swap_imgs);
 
-    /* Depth image */
-    VkImageCreateInfo dci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
-    dci.imageType = VK_IMAGE_TYPE_2D;
-    dci.format = g_depth_fmt;
-    dci.extent.width = g_extent.width;
-    dci.extent.height = g_extent.height;
-    dci.extent.depth = 1;
-    dci.mipLevels = 1;
-    dci.arrayLayers = 1;
-    dci.samples = VK_SAMPLE_COUNT_1_BIT;
-    dci.tiling = VK_IMAGE_TILING_OPTIMAL;
-    dci.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-    if (vkCreateImage(g_dev, &dci, NULL, &g_depth_img) != VK_SUCCESS) return false;
-
-    VkMemoryRequirements dmr;
-    vkGetImageMemoryRequirements(g_dev, g_depth_img, &dmr);
-    VkMemoryAllocateInfo dmai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
-    dmai.allocationSize = dmr.size;
-    dmai.memoryTypeIndex = find_mem_type(dmr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(g_dev, &dmai, NULL, &g_depth_mem) != VK_SUCCESS) return false;
-    vkBindImageMemory(g_dev, g_depth_img, g_depth_mem, 0);
-
-    VkImageViewCreateInfo dvci = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
-    dvci.image = g_depth_img;
-    dvci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    dvci.format = g_depth_fmt;
-    dvci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-    dvci.subresourceRange.levelCount = 1;
-    dvci.subresourceRange.layerCount = 1;
-    if (vkCreateImageView(g_dev, &dvci, NULL, &g_depth_view) != VK_SUCCESS) return false;
-
     for (uint32_t i = 0; i < g_swap_count; i++) {
         VkImageViewCreateInfo vci = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
         vci.image = g_swap_imgs[i];
@@ -367,11 +343,10 @@ static bool create_swapchain(void) {
         vci.subresourceRange.layerCount = 1;
         if (vkCreateImageView(g_dev, &vci, NULL, &g_swap_views[i]) != VK_SUCCESS) return false;
 
-        VkImageView atts[2] = { g_swap_views[i], g_depth_view };
         VkFramebufferCreateInfo fci = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
         fci.renderPass = g_rp;
-        fci.attachmentCount = 2;
-        fci.pAttachments = atts;
+        fci.attachmentCount = 1;
+        fci.pAttachments = &g_swap_views[i];
         fci.width = g_extent.width;
         fci.height = g_extent.height;
         fci.layers = 1;
@@ -402,7 +377,7 @@ static bool create_pipelines(void) {
 
     VkPushConstantRange pcr3 = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Push3D) };
     VkPipelineLayoutCreateInfo plci3 = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
-    plci3.setLayoutCount = 1; plci3.pSetLayouts = &g_dsl;
+    plci3.setLayoutCount = 1; plci3.pSetLayouts = &g_dsl_3d;
     plci3.pushConstantRangeCount = 1; plci3.pPushConstantRanges = &pcr3;
     vkCreatePipelineLayout(g_dev, &plci3, NULL, &g_pl_3d);
 
@@ -465,25 +440,31 @@ static bool create_pipelines(void) {
             { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, m_3df, "main", NULL },
         };
         VkVertexInputBindingDescription bind = { 0, sizeof(VkVert3D), VK_VERTEX_INPUT_RATE_VERTEX };
-        VkVertexInputAttributeDescription attrs[3] = {
-            { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0 },
-            { 1, 0, VK_FORMAT_R32G32_SFLOAT,    12 },
-            { 2, 0, VK_FORMAT_R32_SFLOAT,       20 },
+        VkVertexInputAttributeDescription attrs[4] = {
+            { 0, 0, VK_FORMAT_R32G32B32_SFLOAT,    offsetof(VkVert3D, x) },
+            { 1, 0, VK_FORMAT_R32G32_SFLOAT,       offsetof(VkVert3D, u) },
+            { 2, 0, VK_FORMAT_R16G16B16A16_UINT,   offsetof(VkVert3D, rect) },
+            { 3, 0, VK_FORMAT_R32_UINT,            offsetof(VkVert3D, flags) },
         };
         VkPipelineVertexInputStateCreateInfo vi = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
         vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = &bind;
-        vi.vertexAttributeDescriptionCount = 3; vi.pVertexAttributeDescriptions = attrs;
+        vi.vertexAttributeDescriptionCount = 4; vi.pVertexAttributeDescriptions = attrs;
 
         VkPipelineInputAssemblyStateCreateInfo ia = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
         ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 
         VkPipelineDepthStencilStateCreateInfo ds = { VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
-        ds.depthTestEnable = VK_TRUE;
-        ds.depthWriteEnable = VK_TRUE;
-        ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 
+        /* Painted far to near like the original; colours are premultiplied by their alpha */
         VkPipelineColorBlendAttachmentState cba = {0};
         cba.colorWriteMask = 0xFu;
+        cba.blendEnable = VK_TRUE;
+        cba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        cba.colorBlendOp = VK_BLEND_OP_ADD;
+        cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        cba.alphaBlendOp = VK_BLEND_OP_ADD;
         VkPipelineColorBlendStateCreateInfo cb = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
         cb.attachmentCount = 1; cb.pAttachments = &cba;
 
@@ -552,13 +533,8 @@ bool vk_renderer_init(SDL_Window *win) {
         }
     }
     VkPhysicalDeviceProperties pprops;
-    VkPhysicalDeviceFeatures pfeats;
     vkGetPhysicalDeviceProperties(g_phys, &pprops);
-    vkGetPhysicalDeviceFeatures(g_phys, &pfeats);
-    g_has_aniso = (pfeats.samplerAnisotropy == VK_TRUE);
-    g_max_aniso = g_has_aniso ? pprops.limits.maxSamplerAnisotropy : 1.0f;
-    if (g_max_aniso > 16.0f) g_max_aniso = 16.0f;
-    fprintf(stderr, "[VK] Using GPU: %s (aniso=%.0fx)\n", pprops.deviceName, g_max_aniso);
+    fprintf(stderr, "[VK] Using GPU: %s\n", pprops.deviceName);
 
     uint32_t qf_n = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(g_phys, &qf_n, NULL);
@@ -581,25 +557,15 @@ bool vk_renderer_init(SDL_Window *win) {
     qci.queueCount = 1;
     qci.pQueuePriorities = &qprio;
 
-    VkPhysicalDeviceFeatures en_feats = {0};
-    if (g_has_aniso) en_feats.samplerAnisotropy = VK_TRUE;
-
     const char *dev_exts[1] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
     VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
     dci.queueCreateInfoCount = 1; dci.pQueueCreateInfos = &qci;
     dci.enabledExtensionCount = 1; dci.ppEnabledExtensionNames = dev_exts;
-    dci.pEnabledFeatures = &en_feats;
     if (vkCreateDevice(g_phys, &dci, NULL, &g_dev) != VK_SUCCESS) {
         fprintf(stderr, "[VK] vkCreateDevice failed\n");
         return false;
     }
     vkGetDeviceQueue(g_dev, g_qfam, 0, &g_queue);
-
-    /* Choose depth format */
-    VkFormatProperties fp;
-    vkGetPhysicalDeviceFormatProperties(g_phys, VK_FORMAT_D32_SFLOAT, &fp);
-    g_depth_fmt = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
-                  ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_D24_UNORM_S8_UINT;
 
     /* Pick surface format first so render pass matches */
     uint32_t fmts_n = 0;
@@ -612,41 +578,36 @@ bool vk_renderer_init(SDL_Window *win) {
         if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM) { g_swap_fmt = fmts[i].format; break; }
     }
 
-    /* Render pass (color + depth) */
-    VkAttachmentDescription atts[2] = {0};
-    atts[0].format = g_swap_fmt;
-    atts[0].samples = VK_SAMPLE_COUNT_1_BIT;
-    atts[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    atts[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    atts[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    atts[0].finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-
-    atts[1].format = g_depth_fmt;
-    atts[1].samples = VK_SAMPLE_COUNT_1_BIT;
-    atts[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    atts[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    atts[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    atts[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    /* Render pass, and the same one for pictures that are read back instead of shown */
+    VkAttachmentDescription att = {0};
+    att.format = g_swap_fmt;
+    att.samples = VK_SAMPLE_COUNT_1_BIT;
+    att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    att.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 
     VkAttachmentReference cref = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
-    VkAttachmentReference dref = { 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
     VkSubpassDescription sp = {0};
     sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     sp.colorAttachmentCount = 1; sp.pColorAttachments = &cref;
-    sp.pDepthStencilAttachment = &dref;
 
     VkSubpassDependency dep = {0};
     dep.srcSubpass = VK_SUBPASS_EXTERNAL;
     dep.dstSubpass = 0;
-    dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-    dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-    dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
 
     VkRenderPassCreateInfo rpci = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
-    rpci.attachmentCount = 2; rpci.pAttachments = atts;
+    rpci.attachmentCount = 1; rpci.pAttachments = &att;
     rpci.subpassCount = 1; rpci.pSubpasses = &sp;
     rpci.dependencyCount = 1; rpci.pDependencies = &dep;
     if (vkCreateRenderPass(g_dev, &rpci, NULL, &g_rp) != VK_SUCCESS) return false;
+    att.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    if (vkCreateRenderPass(g_dev, &rpci, NULL, &g_rp_offscreen) != VK_SUCCESS) return false;
 
     /* Command pool & sync objects */
     VkCommandPoolCreateInfo cpci = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
@@ -670,24 +631,29 @@ bool vk_renderer_init(SDL_Window *win) {
     }
 
     /* Descriptors & samplers */
-    VkDescriptorSetLayoutBinding dslb = { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL };
+    VkDescriptorSetLayoutBinding dslb[2] = {
+        { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL },
+        { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL },
+    };
     VkDescriptorSetLayoutCreateInfo dslci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    dslci.bindingCount = 1; dslci.pBindings = &dslb;
+    dslci.pBindings = dslb;
+    dslci.bindingCount = 1;
     vkCreateDescriptorSetLayout(g_dev, &dslci, NULL, &g_dsl);
+    dslci.bindingCount = 2;
+    vkCreateDescriptorSetLayout(g_dev, &dslci, NULL, &g_dsl_3d);
 
-    VkDescriptorPoolSize dps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 };
+    VkDescriptorPoolSize dps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 };
     VkDescriptorPoolCreateInfo dpci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-    dpci.maxSets = 4; dpci.poolSizeCount = 1; dpci.pPoolSizes = &dps;
+    dpci.maxSets = 2; dpci.poolSizeCount = 1; dpci.pPoolSizes = &dps;
     vkCreateDescriptorPool(g_dev, &dpci, NULL, &g_dpool);
 
-    VkDescriptorSetLayout dsls[3] = { g_dsl, g_dsl, g_dsl };
-    VkDescriptorSet dsets[3];
+    VkDescriptorSetLayout dsls[2] = { g_dsl, g_dsl_3d };
+    VkDescriptorSet dsets[2];
     VkDescriptorSetAllocateInfo dsai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
-    dsai.descriptorPool = g_dpool; dsai.descriptorSetCount = 3; dsai.pSetLayouts = dsls;
+    dsai.descriptorPool = g_dpool; dsai.descriptorSetCount = 2; dsai.pSetLayouts = dsls;
     vkAllocateDescriptorSets(g_dev, &dsai, dsets);
     g_ds_2d = dsets[0];
-    g_ds_atlas_near = dsets[1];
-    g_ds_atlas_lin  = dsets[2];
+    g_ds_3d = dsets[1];
 
     VkSamplerCreateInfo spci = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
     spci.magFilter = VK_FILTER_LINEAR; spci.minFilter = VK_FILTER_LINEAR;
@@ -695,34 +661,21 @@ bool vk_renderer_init(SDL_Window *win) {
     spci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     vkCreateSampler(g_dev, &spci, NULL, &g_samp_linear);
 
-    spci.magFilter = VK_FILTER_NEAREST; spci.minFilter = VK_FILTER_LINEAR;
-    spci.anisotropyEnable = g_has_aniso ? VK_TRUE : VK_FALSE;
-    spci.maxAnisotropy = g_max_aniso;
-    vkCreateSampler(g_dev, &spci, NULL, &g_samp_aniso_near);
+    spci.magFilter = VK_FILTER_NEAREST; spci.minFilter = VK_FILTER_NEAREST;
+    vkCreateSampler(g_dev, &spci, NULL, &g_samp_nearest);
 
-    spci.magFilter = VK_FILTER_LINEAR; spci.minFilter = VK_FILTER_LINEAR;
-    vkCreateSampler(g_dev, &spci, NULL, &g_samp_aniso_lin);
-
-    /* Dynamic 3D vertex buffer */
-    VkBufferCreateInfo vbci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-    vbci.size = (VkDeviceSize)MAX_3D_VERTS * sizeof(VkVert3D);
-    vbci.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
-    vkCreateBuffer(g_dev, &vbci, NULL, &g_vb_3d);
-    VkMemoryRequirements vmr;
-    vkGetBufferMemoryRequirements(g_dev, g_vb_3d, &vmr);
-    VkMemoryAllocateInfo vmai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
-    vmai.allocationSize = vmr.size;
-    vmai.memoryTypeIndex = find_mem_type(vmr.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    vkAllocateMemory(g_dev, &vmai, NULL, &g_vb_3d_mem);
-    vkBindBufferMemory(g_dev, g_vb_3d, g_vb_3d_mem, 0);
-    vkMapMemory(g_dev, g_vb_3d_mem, 0, vbci.size, 0, (void **)&g_vb_3d_map);
+    /* 3D view: pictures as palette indices, colours per brightness, memory for each frame */
+    if (!create_texture(VK_FORMAT_R8_UNORM, VK3D_ATLAS_W, VK3D_ATLAS_H, &g_atlas_img, &g_atlas_mem, &g_atlas_view)) return false;
+    if (!create_texture(VK_FORMAT_B8G8R8A8_UNORM, VK3D_PALETTE_W, VK3D_PALETTE_H, &g_palette_img, &g_palette_mem, &g_palette_view)) return false;
+    update_descriptor(g_ds_3d, 0, g_atlas_view, g_samp_nearest);
+    update_descriptor(g_ds_3d, 1, g_palette_view, g_samp_nearest);
+    for (int i = 0; i <= MAX_FRAMES_IN_FLIGHT; i++) {
+        if (!create_host_buffer(FRAME3D_SIZE, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                &g_frame3d[i].buf, &g_frame3d[i].mem, (void **)&g_frame3d[i].map)) return false;
+    }
 
     if (!create_swapchain()) return false;
     if (!create_pipelines()) return false;
-
-    /* Create tiny default 16x16 atlas so descriptor is always valid */
-    ensure_dyntex(&g_tex_atlas, 16, 16, g_ds_atlas_near, g_samp_aniso_near, g_ds_atlas_lin, g_samp_aniso_lin);
 
     g_ready = true;
     fprintf(stderr, "[VK] Vulkan renderer ready (%ux%u)\n", g_extent.width, g_extent.height);
@@ -734,10 +687,16 @@ void vk_renderer_shutdown(void) {
     g_ready = false;
     vkDeviceWaitIdle(g_dev);
     destroy_dyntex(&g_tex_2d);
-    destroy_dyntex(&g_tex_atlas);
-    if (g_vb_3d_map) vkUnmapMemory(g_dev, g_vb_3d_mem);
-    if (g_vb_3d) vkDestroyBuffer(g_dev, g_vb_3d, NULL);
-    if (g_vb_3d_mem) vkFreeMemory(g_dev, g_vb_3d_mem, NULL);
+    for (int i = 0; i <= MAX_FRAMES_IN_FLIGHT; i++) {
+        vkDestroyBuffer(g_dev, g_frame3d[i].buf, NULL);
+        vkFreeMemory(g_dev, g_frame3d[i].mem, NULL);
+    }
+    vkDestroyImageView(g_dev, g_atlas_view, NULL);
+    vkDestroyImage(g_dev, g_atlas_img, NULL);
+    vkFreeMemory(g_dev, g_atlas_mem, NULL);
+    vkDestroyImageView(g_dev, g_palette_view, NULL);
+    vkDestroyImage(g_dev, g_palette_img, NULL);
+    vkFreeMemory(g_dev, g_palette_mem, NULL);
     destroy_swapchain();
     vkDestroyPipeline(g_dev, g_pipe_2d, NULL);
     vkDestroyPipeline(g_dev, g_pipe_overlay, NULL);
@@ -745,10 +704,10 @@ void vk_renderer_shutdown(void) {
     vkDestroyPipelineLayout(g_dev, g_pl_2d, NULL);
     vkDestroyPipelineLayout(g_dev, g_pl_3d, NULL);
     vkDestroySampler(g_dev, g_samp_linear, NULL);
-    vkDestroySampler(g_dev, g_samp_aniso_near, NULL);
-    vkDestroySampler(g_dev, g_samp_aniso_lin, NULL);
+    vkDestroySampler(g_dev, g_samp_nearest, NULL);
     vkDestroyDescriptorPool(g_dev, g_dpool, NULL);
     vkDestroyDescriptorSetLayout(g_dev, g_dsl, NULL);
+    vkDestroyDescriptorSetLayout(g_dev, g_dsl_3d, NULL);
     for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
         vkDestroySemaphore(g_dev, g_sem_avail[i], NULL);
         vkDestroySemaphore(g_dev, g_sem_done[i], NULL);
@@ -756,6 +715,7 @@ void vk_renderer_shutdown(void) {
     }
     vkDestroyCommandPool(g_dev, g_cpool, NULL);
     vkDestroyRenderPass(g_dev, g_rp, NULL);
+    vkDestroyRenderPass(g_dev, g_rp_offscreen, NULL);
     vkDestroyDevice(g_dev, NULL);
     vkDestroySurfaceKHR(g_inst, g_surf, NULL);
     vkDestroyInstance(g_inst, NULL);
@@ -764,15 +724,6 @@ void vk_renderer_shutdown(void) {
 void vk_renderer_get_drawable_size(int *w, int *h) {
     if (g_win) SDL_Vulkan_GetDrawableSize(g_win, w, h);
     else { *w = (int)g_extent.width; *h = (int)g_extent.height; }
-}
-
-void vk_renderer_upload_atlas(const uint32_t *bgra, int w, int h) {
-    if (!g_ready || !bgra || w <= 0 || h <= 0) return;
-    if (!ensure_dyntex(&g_tex_atlas, w, h, g_ds_atlas_near, g_samp_aniso_near,
-                       g_ds_atlas_lin, g_samp_aniso_lin)) return;
-    VkCommandBuffer cb = begin_oneshot();
-    cmd_upload_dyntex(cb, &g_tex_atlas, bgra);
-    end_oneshot(cb);
 }
 
 static bool begin_frame(uint32_t *out_img_idx, VkCommandBuffer *out_cb) {
@@ -825,7 +776,7 @@ void vk_renderer_present_2d(const uint32_t *argb, int tex_w, int tex_h,
                             int dst_x, int dst_y, int dst_w, int dst_h,
                             int filter_mode, const VkPresentParams *p) {
     if (!g_ready || !argb || tex_w <= 0 || tex_h <= 0) return;
-    if (!ensure_dyntex(&g_tex_2d, tex_w, tex_h, g_ds_2d, g_samp_linear, VK_NULL_HANDLE, VK_NULL_HANDLE)) return;
+    if (!ensure_dyntex(&g_tex_2d, tex_w, tex_h, g_ds_2d, g_samp_linear)) return;
 
     uint32_t img_idx = 0;
     VkCommandBuffer cb = VK_NULL_HANDLE;
@@ -833,13 +784,12 @@ void vk_renderer_present_2d(const uint32_t *argb, int tex_w, int tex_h,
 
     cmd_upload_dyntex(cb, &g_tex_2d, argb);
 
-    VkClearValue clears[2] = {0};
-    clears[1].depthStencil.depth = 1.0f;
+    VkClearValue clear = {0};
     VkRenderPassBeginInfo rpbi = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
     rpbi.renderPass = g_rp;
     rpbi.framebuffer = g_fbs[img_idx];
     rpbi.renderArea.extent = g_extent;
-    rpbi.clearValueCount = 2; rpbi.pClearValues = clears;
+    rpbi.clearValueCount = 1; rpbi.pClearValues = &clear;
     vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
 
     VkViewport vp = { (float)dst_x, (float)dst_y, (float)dst_w, (float)dst_h, 0.0f, 1.0f };
@@ -870,12 +820,68 @@ void vk_renderer_present_2d(const uint32_t *argb, int tex_w, int tex_h,
     end_frame(img_idx, cb);
 }
 
+/* Hand the scene to the GPU: vertices, palette, changed parts of the atlas (outside a render pass) */
+static void cmd_upload_3d(VkCommandBuffer cb, Frame3D *f, const VkScene3D *scene) {
+    uint32_t n = scene->vert_count < MAX_3D_VERTS ? scene->vert_count : MAX_3D_VERTS;
+    memcpy(f->map, scene->verts, n * sizeof(VkVert3D));
+    memcpy(f->map + FRAME3D_PALETTE_OFF, scene->palette, VK3D_PALETTE_W * VK3D_PALETTE_H * 4u);
+
+    int y0 = g_atlas_y0, y1 = g_atlas_y1;
+    VkImage imgs[2] = { g_palette_img, g_atlas_img };
+    for (int i = 0; i < (y0 < y1 ? 2 : 1); i++) {
+        cmd_img_barrier(cb, imgs[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkBufferImageCopy reg = {0};
+        reg.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        reg.imageSubresource.layerCount = 1;
+        reg.imageExtent.depth = 1;
+        if (i == 0) {
+            reg.bufferOffset = FRAME3D_PALETTE_OFF;
+            reg.imageExtent.width = VK3D_PALETTE_W;
+            reg.imageExtent.height = VK3D_PALETTE_H;
+        } else {
+            memcpy(f->map + FRAME3D_ATLAS_OFF, scene->atlas + (size_t)y0 * VK3D_ATLAS_W, (size_t)(y1 - y0) * VK3D_ATLAS_W);
+            reg.bufferOffset = FRAME3D_ATLAS_OFF;
+            reg.imageOffset.y = y0;
+            reg.imageExtent.width = VK3D_ATLAS_W;
+            reg.imageExtent.height = (uint32_t)(y1 - y0);
+        }
+        vkCmdCopyBufferToImage(cb, f->buf, imgs[i], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &reg);
+        cmd_img_barrier(cb, imgs[i], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    }
+    g_atlas_y0 = VK3D_ATLAS_H; g_atlas_y1 = 0;
+}
+
+/* Remember changed atlas rows until a frame really takes them */
+static void note_atlas_changes(const VkScene3D *scene) {
+    if (scene->dirty_y0 >= scene->dirty_y1) return;
+    if (scene->dirty_y0 < g_atlas_y0) g_atlas_y0 = scene->dirty_y0;
+    if (scene->dirty_y1 > g_atlas_y1) g_atlas_y1 = scene->dirty_y1;
+}
+
+static void cmd_draw_3d(VkCommandBuffer cb, const Frame3D *f, const VkScene3D *scene, VkExtent2D size) {
+    VkViewport vp = { 0.0f, 0.0f, (float)size.width, (float)size.height, 0.0f, 1.0f };
+    VkRect2D sc = { { 0, 0 }, size };
+    vkCmdSetViewport(cb, 0, 1, &vp);
+    vkCmdSetScissor(cb, 0, 1, &sc);
+    VkDeviceSize off = 0;
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipe_3d);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pl_3d, 0, 1, &g_ds_3d, 0, NULL);
+    vkCmdBindVertexBuffers(cb, 0, 1, &f->buf, &off);
+    vkCmdPushConstants(cb, g_pl_3d, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Push3D), scene->push);
+    vkCmdDraw(cb, scene->vert_count < MAX_3D_VERTS ? scene->vert_count : MAX_3D_VERTS, 1, 0, 0);
+}
+
 void vk_renderer_present_3d(const VkScene3D *scene,
                             const uint32_t *hud_argb, int hud_w, int hud_h,
                             const VkPresentParams *p) {
     if (!g_ready || !scene) return;
+    note_atlas_changes(scene);
     if (hud_argb && hud_w > 0 && hud_h > 0) {
-        ensure_dyntex(&g_tex_2d, hud_w, hud_h, g_ds_2d, g_samp_linear, VK_NULL_HANDLE, VK_NULL_HANDLE);
+        ensure_dyntex(&g_tex_2d, hud_w, hud_h, g_ds_2d, g_samp_linear);
     }
 
     uint32_t img_idx = 0;
@@ -886,67 +892,20 @@ void vk_renderer_present_3d(const VkScene3D *scene,
         cmd_upload_dyntex(cb, &g_tex_2d, hud_argb);
     }
 
-    /* Copy sky + world vertices into mapped VB */
-    uint32_t sky_n = scene->sky_vert_count;
-    uint32_t world_n = scene->world_vert_count;
-    if (sky_n > MAX_3D_VERTS) sky_n = MAX_3D_VERTS;
-    if (sky_n + world_n > MAX_3D_VERTS) world_n = MAX_3D_VERTS - sky_n;
-    if (sky_n > 0 && scene->sky_verts) {
-        memcpy(g_vb_3d_map, scene->sky_verts, sky_n * sizeof(VkVert3D));
-    }
-    if (world_n > 0 && scene->world_verts) {
-        memcpy(g_vb_3d_map + sky_n, scene->world_verts, world_n * sizeof(VkVert3D));
-    }
+    Frame3D *f = &g_frame3d[g_frame];
+    cmd_upload_3d(cb, f, scene);
 
-    VkClearValue clears[2] = {0};
-    clears[0].color.float32[0] = scene->fog_r;
-    clears[0].color.float32[1] = scene->fog_g;
-    clears[0].color.float32[2] = scene->fog_b;
-    clears[0].color.float32[3] = 1.0f;
-    clears[1].depthStencil.depth = 1.0f;
-
+    VkClearValue clear = {0};
     VkRenderPassBeginInfo rpbi = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
     rpbi.renderPass = g_rp;
     rpbi.framebuffer = g_fbs[img_idx];
     rpbi.renderArea.extent = g_extent;
-    rpbi.clearValueCount = 2; rpbi.pClearValues = clears;
+    rpbi.clearValueCount = 1; rpbi.pClearValues = &clear;
     vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
 
-    VkViewport vp = { 0.0f, 0.0f, (float)g_extent.width, (float)g_extent.height, 0.0f, 1.0f };
-    VkRect2D sc = { { 0, 0 }, g_extent };
-    vkCmdSetViewport(cb, 0, 1, &vp);
-    vkCmdSetScissor(cb, 0, 1, &sc);
+    cmd_draw_3d(cb, f, scene, g_extent);
 
-    /* 1. Draw 3D Sky + World */
-    VkDeviceSize off = 0;
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipe_3d);
-    VkDescriptorSet atlas_ds = scene->filter_linear ? g_ds_atlas_lin : g_ds_atlas_near;
-    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pl_3d, 0, 1, &atlas_ds, 0, NULL);
-    vkCmdBindVertexBuffers(cb, 0, 1, &g_vb_3d, &off);
-
-    Push3D pc3;
-    pc3.fog_color_dist[0] = scene->fog_r;
-    pc3.fog_color_dist[1] = scene->fog_g;
-    pc3.fog_color_dist[2] = scene->fog_b;
-    pc3.fog_color_dist[3] = scene->fog_dist;
-    pc3.cam_pos_flags[0]  = scene->cam_x;
-    pc3.cam_pos_flags[1]  = scene->cam_y;
-    pc3.cam_pos_flags[2]  = scene->cam_z;
-
-    if (sky_n > 0) {
-        memcpy(pc3.mvp, scene->sky_mvp, sizeof(pc3.mvp));
-        pc3.cam_pos_flags[3] = 1.0f; /* sky = no fog */
-        vkCmdPushConstants(cb, g_pl_3d, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc3), &pc3);
-        vkCmdDraw(cb, sky_n, 1, 0, 0);
-    }
-    if (world_n > 0) {
-        memcpy(pc3.mvp, scene->mvp, sizeof(pc3.mvp));
-        pc3.cam_pos_flags[3] = 0.0f;
-        vkCmdPushConstants(cb, g_pl_3d, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc3), &pc3);
-        vkCmdDraw(cb, world_n, 1, sky_n, 0);
-    }
-
-    /* 2. Composite transparent HUD / borderless portraits / compass / fixation dot */
+    /* Composite transparent HUD / borderless portraits / compass / fixation dot */
     if (hud_argb && g_tex_2d.valid) {
         Push2D pc2;
         pc2.rect[0] = -1.0f; pc2.rect[1] = -1.0f; pc2.rect[2] = 1.0f; pc2.rect[3] = 1.0f;
@@ -966,4 +925,81 @@ void vk_renderer_present_3d(const VkScene3D *scene,
 
     vkCmdEndRenderPass(cb);
     end_frame(img_idx, cb);
+}
+
+bool vk_renderer_render_3d_offscreen(const VkScene3D *scene, int w, int h, uint32_t *out) {
+    if (!g_ready || !scene || w <= 0 || h <= 0) return false;
+    note_atlas_changes(scene);
+    vkDeviceWaitIdle(g_dev);
+
+    VkImageCreateInfo ici = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = g_swap_fmt;
+    ici.extent.width = (uint32_t)w; ici.extent.height = (uint32_t)h; ici.extent.depth = 1;
+    ici.mipLevels = 1; ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    VkImage img = VK_NULL_HANDLE; VkDeviceMemory mem = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE; VkFramebuffer fb = VK_NULL_HANDLE;
+    VkBuffer buf = VK_NULL_HANDLE; VkDeviceMemory buf_mem = VK_NULL_HANDLE; void *map = NULL;
+    bool ok = false;
+    size_t n = (size_t)w * (size_t)h;
+    if (vkCreateImage(g_dev, &ici, NULL, &img) != VK_SUCCESS) return false;
+    VkMemoryRequirements mr;
+    vkGetImageMemoryRequirements(g_dev, img, &mr);
+    VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    mai.allocationSize = mr.size;
+    mai.memoryTypeIndex = find_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vkAllocateMemory(g_dev, &mai, NULL, &mem) != VK_SUCCESS) goto done;
+    vkBindImageMemory(g_dev, img, mem, 0);
+
+    VkImageViewCreateInfo vci = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+    vci.image = img; vci.viewType = VK_IMAGE_VIEW_TYPE_2D; vci.format = g_swap_fmt;
+    vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    vci.subresourceRange.levelCount = 1; vci.subresourceRange.layerCount = 1;
+    if (vkCreateImageView(g_dev, &vci, NULL, &view) != VK_SUCCESS) goto done;
+    VkFramebufferCreateInfo fci = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+    fci.renderPass = g_rp_offscreen;
+    fci.attachmentCount = 1; fci.pAttachments = &view;
+    fci.width = (uint32_t)w; fci.height = (uint32_t)h; fci.layers = 1;
+    if (vkCreateFramebuffer(g_dev, &fci, NULL, &fb) != VK_SUCCESS) goto done;
+    if (!create_host_buffer(n * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &buf, &buf_mem, &map)) goto done;
+
+    VkCommandBuffer cb = begin_oneshot();
+    Frame3D *f = &g_frame3d[MAX_FRAMES_IN_FLIGHT];
+    cmd_upload_3d(cb, f, scene);
+    VkClearValue clear = {0};
+    VkRenderPassBeginInfo rpbi = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+    rpbi.renderPass = g_rp_offscreen;
+    rpbi.framebuffer = fb;
+    rpbi.renderArea.extent.width = (uint32_t)w; rpbi.renderArea.extent.height = (uint32_t)h;
+    rpbi.clearValueCount = 1; rpbi.pClearValues = &clear;
+    vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+    cmd_draw_3d(cb, f, scene, rpbi.renderArea.extent);
+    vkCmdEndRenderPass(cb);
+    cmd_img_barrier(cb, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkBufferImageCopy reg = {0};
+    reg.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    reg.imageSubresource.layerCount = 1;
+    reg.imageExtent.width = (uint32_t)w; reg.imageExtent.height = (uint32_t)h; reg.imageExtent.depth = 1;
+    vkCmdCopyImageToBuffer(cb, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &reg);
+    end_oneshot(cb);
+
+    memcpy(out, map, n * 4u);
+    if (g_swap_fmt == VK_FORMAT_R8G8B8A8_UNORM || g_swap_fmt == VK_FORMAT_R8G8B8A8_SRGB) {
+        for (size_t i = 0; i < n; i++) {
+            out[i] = (out[i] & 0xFF00FF00u) | ((out[i] & 0xFFu) << 16) | ((out[i] >> 16) & 0xFFu);
+        }
+    }
+    ok = true;
+done:
+    if (buf) vkDestroyBuffer(g_dev, buf, NULL);
+    if (buf_mem) vkFreeMemory(g_dev, buf_mem, NULL);
+    if (fb) vkDestroyFramebuffer(g_dev, fb, NULL);
+    if (view) vkDestroyImageView(g_dev, view, NULL);
+    vkDestroyImage(g_dev, img, NULL);
+    if (mem) vkFreeMemory(g_dev, mem, NULL);
+    return ok;
 }

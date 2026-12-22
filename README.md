@@ -10,7 +10,7 @@ A native 64-bit Linux port and modernization of Blue Byte's 1995 RPG **Albion (v
 
 - **Native 64-bit Linux Binary**: Static x86-32 LE-to-C99 recompiler (`tools/le_loader.py`, `tools/x86_lifter.py`) + flat-memory runtime, DOS/DPMI/MSCDEX layer, and direct MODE2/2352 `game.gog` ISO9660 reader (no DOSBox required).
 - **Native-Resolution Vulkan 3D Renderer (1080p / 1440p / 4K)**:
-  - Reconstructs Albion's 3D world (floors, ceilings, walls, horizontal/upright objects, NPCs, sky panorama, and animated shade-table water/fountains) directly from live guest memory at native display resolution with 16× anisotropic filtering, full ±85° vertical pitch, and sky-matched atmospheric fog.
+  - Reconstructs Albion's 3D world (floors, ceilings, walls, horizontal/upright objects, NPCs, sky panorama, and animated shade-table water/fountains) directly from live guest memory at native display resolution. Places, sizes, field of view, pictures, animations, brightness, fog and painting order follow the original renderer's own rules; looking up and down reaches ±85°.
   - Instant live toggle (**`` ` `` (Backtick)** / **`F10`** / Xbox **`RT`**) between **Modern Vulkan HD** and **Original 1995 Albion** at any time.
 - **Modernized 2D Exploration & 4K UI**:
   - True 16:9 widescreen (`480×240` borderless viewport, 30×15 tiles at 8:9 CRT PAR) with transparent floating party portraits, slim health bars, optional live minimap, mouse-wheel zoom (`1.0x–1.8x`), 2D `WASD` movement, and subtle atmospheric bloom.
@@ -114,3 +114,11 @@ python3 tests/boot_test.py /path/to/Albion
 ```
 
 This starts the built game without a window on temporary copies of your game folder. It checks the main menu, a 2D map, a 3D map, the restart after videos, and that the game did not patch any code the recompiler doesn't know about. It does not test Vulkan output, sound, or controllers.
+
+### 3D comparison
+
+```bash
+python3 tests/compare_3d.py /path/to/Albion --out results
+```
+
+This draws up to 192 views on every 3D map with both the original renderer and the Vulkan one, from the same frozen game state and with all improvements off, and measures how far they differ. It keeps the least similar views as pictures: original, ours, difference. It needs a Vulkan driver, and `xvfb-run` if no windows should appear. `--maps 110` tests a single map.

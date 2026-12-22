@@ -78,8 +78,17 @@
 #define G_CAM3D_484                   0x0034A484u  /* Changes as the player moves; exact meaning unverified */
 #define G_CAM3D_Y                     0x0034A488u
 #define G_CAM3D_ANGLE                 0x0034A48Cu  /* 16.16 fixed point, 0x4000 = 360 degrees */
+#define G_CAM3D_X_INT                 0x0034A482u  /* i32 whole part of X (fraction: u16 at G_CAM3D_X) */
+#define G_CAM3D_Y_FRAC                0x0034A486u  /* u16 fraction of Y (whole part: i32 at G_CAM3D_Y) */
 #define G_CAM3D_HEIGHT                0x0034A490u
 #define G_CAM3D_HORIZON_Y             0x0034A492u  /* Vertical look, -94..+93 */
+#define G_SKY_RISE                    0x0034A494u  /* i16 rows from the horizon up to the top of the sky picture */
+#define G_SKY_REPEATS                 0x0034A496u  /* u16 times the sky picture is repeated around 360 degrees */
+#define G_SKY_COLOR                   0x0034A498u  /* u8 palette index around the sky picture */
+#define G_GROUND_COLOR                0x0034A499u  /* u8 palette index between horizon and a low sky picture */
+#define G_VIEW3D_FLAGS                0x0034A47Cu  /* Bit 0: ceilings are sorted like walls, at their own height */
+#define G_CEILING_AT_WALL_TOP         0x0033FFAAu  /* u8, only for sorted ceilings: 1 = at wall height */
+#define G_VIEW3D_TILES                0x0033FFDCu  /* i32 view distance in tiles */
 #define G_VIEW3D_WIDTH                0x0034A49Au
 #define G_WALL3D_HEIGHT               0x0034A49Eu
 #define G_SQUARE3D_SIZE               0x0034A4A0u
@@ -91,6 +100,15 @@
 #define G_NPCS3D_PTR                  0x0034A4B2u  /* 12 bytes each */
 #define G_NPCS3D_COUNT                0x0034A4B6u
 #define G_MAP3D_TILES_PTR             0x0034A4B8u  /* 3 bytes per tile: wall or object group, floor, ceiling */
+#define G_VIEW3D_FOCAL_X              0x00340004u  /* i32 pixels per unit of sideways slope */
+#define G_VIEW3D_FOCAL_Y              0x00340008u  /* i32 pixels per unit of upward slope */
+#define G_NPC_STATE                   0x00359C71u  /* u8, 0x80 bytes apart: 0x14 = the NPC's picture is animated */
+#define G_VIEW3D_BUFFER               0x0033FFB0u  /* u32 the pixels of the 3D view, 8 bit */
+#define G_VIEW3D_STRIDE               0x00396D04u  /* u32 bytes per row there */
+#define G_FOG_COLOR                   0x0034A4BCu  /* u16 palette index of things beyond the view distance */
+#define G_SHADE_SCALE                 0x0034A4C8u  /* i16 distance factor for G_SHADE_ROWS, follows the light */
+#define G_WALL_SIDE_SHADE             0x0034A4CAu  /* i16 rows added per wall side: north, west, south, east */
+#define G_SHADE_ROWS                  0x0034A4DEu  /* i8 x 1024: distance to row of the shade table */
 #define G_SKY_PTR                     0x0034A4D2u
 #define G_SKY_WIDTH                   0x0034A4D6u
 #define G_SKY_HEIGHT                  0x0034A4D8u
@@ -100,6 +118,8 @@
 #define G_FLOOR_TEXTURES              0x003501D4u  /* 8 descriptors of 10 bytes per floor */
 #define G_WALL_STATE                  0x00351173u  /* u8 per wall, 1-based */
 #define G_LABDATA_HANDLE              0x003511B0u
+#define G_ANIM_PINGPONG               0x00351254u  /* Animation steps, 8 x 6 bytes per frame count from 3 */
+#define G_ANIM_LOOP                   0x00351374u  /* Animation steps, 8 x 6 bytes per frame count from 2 */
 #define G_SHADE_TABLE_HANDLE          0x003511B4u
 #define G_WALL_COUNT                  0x003511C2u
 #define G_FLOOR_COUNT                 0x003511C4u
@@ -113,6 +133,10 @@
 #define FN_GET_EVENT_TRIGGERS         0x00231EBDu  /* EAX = x, EDX = y, EBX = 0xFFFF */
 #define FN_SEARCH_2D_NPC              0x00242593u  /* EAX = x, EDX = y */
 #define FN_SHOW_MOUSE_PTR             0x0028A798u  /* EAX = GTO */
+
+/* Hooks: 3D view */
+#define HOOK_VIEW3D_DRAW              0x00294A76u  /* Sets up the camera and draws the 3D view with the game's own renderer */
+#define HOOK_VIEW3D_DRAWN             0x00294C84u  /* Done */
 
 /* Hooks: Game flow */
 #define HOOK_GAME_START               0x00210D74u  /* New game / load dispatcher */
