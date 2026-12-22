@@ -262,6 +262,18 @@ static bool on_main_loop(CPU *c) {
 
 /* ---- Widescreen layout ---- */
 
+/* A popup menu copies the 480-wide map into the off-screen surface as its backdrop. The main menu
+   only redraws the original 360 columns, so without this the map stays visible to the right of it.
+   Empty columns are filled with stone by fill_widescreen_margins(). */
+static void clear_beside_360_artwork(CPU *c) {
+    uint32_t width = mem_r16(c, G_SCREEN_SURFACE + 4u);
+    uint32_t height = mem_r16(c, G_SCREEN_SURFACE + 6u);
+    uint32_t pixels = mem_r32(c, G_SCREEN_SURFACE + 10u);
+    if (width != 480u || height != 240u) return;
+    if (pixels == 0u || pixels > c->mem_size || c->mem_size - pixels < width * height) return;
+    for (uint32_t y = 0; y < height; y++) memset(c->mem + pixels + y * width + 360u, 0, width - 360u);
+}
+
 static bool on_widescreen(CPU *c, uint32_t ip) {
     if (!g_cfg.widescreen) return false;
     if (ip == HOOK_INIT_SCREEN_LAYOUT) {
@@ -277,6 +289,7 @@ static bool on_widescreen(CPU *c, uint32_t ip) {
     if (ip == HOOK_OPEN_SCREEN) {
         c->r[REG_EDX] &= ~0x00010008u;
     }
+    if (ip == HOOK_DRAW_MAIN_MENU) clear_beside_360_artwork(c);
     return false;
 }
 

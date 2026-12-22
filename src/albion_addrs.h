@@ -26,6 +26,7 @@
 #define G_FORBIDDEN_Y                 0x00347128u
 #define G_SCREEN_HEIGHT               0x0034712Au
 #define G_PANEL_Y                     0x00347138u
+#define G_SCREEN_SURFACE              0x0034709Cu  /* Off-screen copy of the screen: +4 width, +6 height (u16), +10 pixels (u32) */
 #define G_SLAB_HANDLE                 0x00347094u  /* Handle of the 360x240 stone background bitmap */
 
 /* Keyboard and mouse */
@@ -106,6 +107,7 @@
 #define HOOK_DUPLICATE_SYSTEM_TEXT    0x00243E9Du  /* Parsing SYSTEXTS, number already used. [EBP-0xC] = number */
 #define HOOK_INIT_SCREEN_LAYOUT       0x002112DCu
 #define HOOK_MAIN_MENU                0x0023374Du
+#define HOOK_DRAW_MAIN_MENU           0x00233868u  /* Draws the stone background and title picture */
 #define HOOK_OPTIONS_OPEN             0x00233DFDu
 #define HOOK_OPTIONS_CLOSE            0x00233E6Cu
 #define HOOK_DO_POPUP_MENU            0x002782C1u  /* EDX = y position */
