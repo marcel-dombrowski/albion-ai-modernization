@@ -23,6 +23,7 @@ static FILE *g_csv, *g_frames;
 static int   g_pose = -1, g_round, g_settle;
 static struct { int32_t x, z; } g_places[PLACES];
 static int   g_nr_places;
+static bool  g_view_drawn; /* Since the last look at the clock */
 
 /* What the poses change */
 static struct {
@@ -165,8 +166,21 @@ static void finish(CPU *c, const char *problem) {
     c->running = false;
 }
 
+bool compare_3d_wants_click(uint32_t now_ms) {
+    static uint32_t last_ms;
+    if (!g_dir[0]) return false;
+    if (g_view_drawn) {
+        g_view_drawn = false;
+        last_ms = now_ms;
+    }
+    if (now_ms - last_ms < 1000u) return false;
+    last_ms = now_ms;
+    return true;
+}
+
 bool compare_3d_on_ip(CPU *c) {
     if (!g_dir[0] || c->eip != HOOK_VIEW3D_DRAWN) return false;
+    g_view_drawn = true;
     if (g_pose < 0) {
         if (!visible_palette() || ++g_settle < SETTLE) return false;
         if (mem_r16(c, G_VIEW3D_WIDTH) != W) { finish(c, "Unexpected size of the 3D view"); return false; }

@@ -35,8 +35,7 @@ MAPS = [101, 102, 103, 104, 105, 106, 107, 109, 110, 122, 123, *range(144, 149),
         272, 276, 277, 283, 284, 292]
 WIDTH, HEIGHT = 360, 192
 FRAME = WIDTH * HEIGHT * 3
-TIMEOUT_S = 300
-START_S = 40  # Without a 3D view by then the game is in a fight or a conversation: start elsewhere
+STALL_S = 40  # Without new views for so long the game is in a fight or a conversation: start elsewhere
 STARTS = [(45, 40), (10, 10), (25, 25), (15, 35), (35, 12), (5, 20), (20, 5), (30, 30)]
 
 
@@ -59,17 +58,16 @@ def save_view(frames: Path, pose: int, path: Path) -> None:
 
 
 def run_game(cmd: list[str], work: Path, env: dict) -> tuple[int | None, str]:
-    """Returns the exit code, None if the 3D view never appeared, and the last line of the log."""
+    """Returns the exit code, None if there were no more views, and the last line of the log."""
     log = work / "log.txt"
     with log.open("wb") as output:
         run = subprocess.Popen(cmd, env=env, cwd=work, stdin=subprocess.DEVNULL, stdout=output,
                                stderr=subprocess.STDOUT, start_new_session=True)
         try:
-            began = time.monotonic()
-            while run.poll() is None:
-                waited = time.monotonic() - began
-                if waited > TIMEOUT_S or (waited > START_S and not (work / "poses.csv").exists()):
-                    break
+            frames, size, last_new = work / "frames.rgb", 0, time.monotonic()
+            while run.poll() is None and time.monotonic() - last_new < STALL_S:
+                if frames.exists() and frames.stat().st_size > size:
+                    size, last_new = frames.stat().st_size, time.monotonic()
                 time.sleep(0.2)
         finally:
             if run.poll() is None:
@@ -86,9 +84,17 @@ def run_game(cmd: list[str], work: Path, env: dict) -> tuple[int | None, str]:
     return code, lines[-1] if lines else ""
 
 
+def game_error(game: Path) -> str:
+    """What the game itself complained about, e.g. the texts missing for a map that was never finished."""
+    log = game / "ERROR.LOG"
+    found = [line.strip() for line in log.read_text("latin-1").splitlines()] if log.exists() else []
+    start = next((i for i, line in enumerate(found) if "ERRORSTACK START" in line), len(found))
+    return " ".join(found[start + 1:start + 3])
+
+
 def compare_map(binary: Path, source: Path, number: int, out: Path | None, worst: int) -> tuple[list[dict], str]:
     """Returns the measured views and, if something went wrong, what."""
-    problem = "no 3D view from any starting place"
+    problem = "no complete set of views from any starting place"
     for x, y in STARTS:
         with tempfile.TemporaryDirectory(prefix="albion_3d_") as tmp:
             work = Path(tmp)
@@ -103,12 +109,10 @@ def compare_map(binary: Path, source: Path, number: int, out: Path | None, worst
                 env |= {"SDL_VIDEODRIVER": "x11", "MESA_VK_WSI_DEBUG": "sw"}
                 env.pop("WAYLAND_DISPLAY", None)
             code, last = run_game(cmd, work, env)
-            if not (work / "poses.csv").exists():
-                if code is not None:
-                    problem = f"exit code {code}: {last}"
-                continue
             if code != 0:
-                return [], f"still running after {TIMEOUT_S} s" if code is None else f"exit code {code}: {last}"
+                if code is not None:
+                    problem = game_error(game) or f"exit code {code}: {last}"
+                continue
             with (work / "poses.csv").open() as file:
                 views = list(csv.DictReader(file))
             if any(int(view["map"]) != number for view in views):
@@ -149,6 +153,9 @@ def main() -> int:
                 for number in args.maps}
         for number, run in runs.items():
             views, problem = run.result()
+            if problem.startswith("Xload: Subfile"):  # Parts of the map are not in the game's own data
+                print(f"{number:4}  skip  {problem}", flush=True)
+                continue
             if problem:
                 print(f"{number:4}  FAIL  {problem}", flush=True)
                 failed = True

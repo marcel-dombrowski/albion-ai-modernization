@@ -271,8 +271,9 @@ static uint32_t glass_row(const Build *b, uint8_t tint, int row) {
 
 /* ---- Things on the map ---- */
 
-/* npc: number of the character's record, or -1 for a map object */
-static void add_object(const Build *b, int objnr, double wx, double wy, double wz, uint32_t phase, int npc) {
+/* gx, gz: the place of the object's group; npc: number of the character's record, or -1 for a map object */
+static void add_object(const Build *b, int objnr, double gx, double gz, double wx, double wy, double wz,
+                       uint32_t phase, int npc) {
     CPU *c = b->c;
     if (objnr < 1 || objnr > b->nr_objects) return;
     uint32_t rec = b->objects + (uint32_t)(objnr - 1) * 16u;
@@ -281,7 +282,9 @@ static void add_object(const Build *b, int objnr, double wx, double wy, double w
     int w = mem_r16(c, rec + 0xCu) * 2, h = mem_r16(c, rec + 0xEu) * 2;
 
     P3 at = to_view(b, wx, wy, wz);
-    if (at.z < (b->turn != 0.0 ? 1.0 : NEAR_LIMIT)) return;
+    /* The original rounds the depth of the group and the distance from there down, each on its own */
+    double group_z = to_view(b, gx, 0.0, gz).z;
+    if (b->turn != 0.0 ? at.z < 1.0 : floor(group_z) + floor(at.z - group_z) < NEAR_LIMIT) return;
     int row = shade_row(b, flags, tile_depth(b, wx, wz), 0);
     if (row >= 64) {
         if (h <= b->wall_h + 200) return;
@@ -333,7 +336,7 @@ static void add_group(const Build *b, int group, double wx, double wz, uint32_t 
     for (uint32_t i = 0; i < 8u; i++, g += 8u) {
         int objnr = mem_r16(b->c, g + 6u);
         if (objnr == 0) continue;
-        add_object(b, objnr, wx + (int16_t)mem_r16(b->c, g) * 2, (int16_t)mem_r16(b->c, g + 4u) * 2,
+        add_object(b, objnr, wx, wz, wx + (int16_t)mem_r16(b->c, g) * 2, (int16_t)mem_r16(b->c, g + 4u) * 2,
                    wz + (int16_t)mem_r16(b->c, g + 2u) * 2, (phase & 0xFFFFu) * 8u + i, npc);
     }
 }

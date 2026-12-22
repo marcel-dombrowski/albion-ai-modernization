@@ -1,4 +1,5 @@
 /* Keyboard, mouse and controller: SDL events in, DOS keyboard and mouse services out */
+#include "compare_3d.h"
 #include "albion_addrs.h"
 #include "audio_sdl.h"
 #include "dos.h"
@@ -574,6 +575,8 @@ void video_poll_events(CPU *c) {
         .toggle_classic_gfx = video_toggle_classic_gfx,
         .hud_click = pad_hud_click
     };
+
+    if (compare_3d_wants_click(SDL_GetTicks())) pad_send_click(c, 180, 100, 1u);
 
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
