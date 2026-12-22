@@ -63,6 +63,7 @@
 #define G_ACTIVE_MEMBER               0x00353CBCu  /* Active party slot, 1..6 */
 #define G_PARTY_MEMBERS               0x00353CBEu  /* Six u16 character ids, 0 = empty */
 #define G_PORTRAIT_HANDLES            0x0035973Cu  /* u32 per party slot, 1-based */
+#define G_MAP_TILES_OFFSET            0x00347974u  /* From the start of the loaded map data to its tiles */
 #define G_MAP_HANDLE                  0x00347980u  /* Handle of the loaded map data */
 #define G_IS_3D_MAP                   0x0034799Cu  /* 1 = 3D map, 0 = 2D map */
 #define G_SCROLL_X                    0x0034A356u  /* 2D map scroll position in pixels */

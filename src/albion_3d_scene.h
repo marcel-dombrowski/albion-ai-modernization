@@ -31,4 +31,8 @@ void albion_3d_projection(CPU *c, const View3D *view, Projection3D *out);
    palette: the 256 colours on screen (ARGB). The scene stays valid until the next call. */
 bool albion_3d_build_scene(CPU *c, const uint32_t *palette, const View3D *view, VkScene3D *out_scene);
 
+/* False on a map that the game has loaded but not drawn yet: its pointers still lead to the map before,
+   or nowhere */
+bool albion_3d_is_prepared(CPU *c);
+
 void albion_3d_scene_shutdown(void);

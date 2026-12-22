@@ -536,9 +536,15 @@ void albion_3d_projection(CPU *c, const View3D *view, Projection3D *out) {
     *out = p;
 }
 
+bool albion_3d_is_prepared(CPU *c) {
+    uint32_t map = handle_to_ptr(c, mem_r32(c, G_MAP_HANDLE)), lab = handle_to_ptr(c, mem_r32(c, G_LABDATA_HANDLE));
+    return map && lab && mem_r32(c, G_MAP3D_TILES_PTR) == map + mem_r32(c, G_MAP_TILES_OFFSET) &&
+           mem_r32(c, G_OBJECT_GROUPS_PTR) == lab + 0x28u;
+}
+
 bool albion_3d_build_scene(CPU *c, const uint32_t *palette, const View3D *view, VkScene3D *out_scene) {
     memset(out_scene, 0, sizeof(*out_scene));
-    if (!c || !palette || !view) return false;
+    if (!c || !palette || !view || !albion_3d_is_prepared(c)) return false;
 
     Build b = { .c = c, .pure = view->pure, .palette = palette };
     uint32_t map = handle_to_ptr(c, mem_r32(c, G_MAP_HANDLE));
