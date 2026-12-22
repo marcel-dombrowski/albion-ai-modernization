@@ -346,6 +346,48 @@ static void detect_vga_geometry(void) {
     }
 }
 
+static bool has_any_party_member(CPU *c) {
+    for (int s = 0; s < 6; s++) {
+        if (mem_r16(c, 0x00353CBEu + (uint32_t)s * 2u) != 0u) return true;
+    }
+    return false;
+}
+
+static void query_albion_screen_state(CPU *c, uint16_t *out_screen_type,
+                                      bool *out_has_window_mod, uint16_t *out_top_screen_level) {
+    uint16_t mod_depth = mem_r16(c, 0x0033EEEEu);
+    if (mod_depth > 7u) mod_depth = 7u;
+    uint16_t screen_type = 0u;
+    uint16_t top_scr_lvl = 0u;
+    bool has_win = false;
+    for (uint16_t level = 0; level <= mod_depth; level++) {
+        uint32_t entry = 0x00379164u + (uint32_t)level * 30u;
+        uint8_t mod_type = mem_r8(c, entry + 2u);
+        uint16_t scr_type = mem_r16(c, entry + 4u);
+        if (mod_type == 0u) { /* SCREEN_MOD */
+            screen_type = scr_type;
+            top_scr_lvl = level;
+        } else if (mod_type == 1u) { /* WINDOW_MOD */
+            has_win = true;
+        }
+    }
+    if (out_screen_type) *out_screen_type = screen_type;
+    if (out_has_window_mod) *out_has_window_mod = has_win;
+    if (out_top_screen_level) *out_top_screen_level = top_scr_lvl;
+}
+
+static bool is_left_anchored_360_screen(CPU *c) {
+    uint16_t scr_type = 0u, top_lvl = 0u;
+    query_albion_screen_state(c, &scr_type, NULL, &top_lvl);
+    if (scr_type == 3u || scr_type == 5u || scr_type == 6u || scr_type == 7u) {
+        return true;
+    }
+    if (scr_type == 0u && top_lvl >= 2u) {
+        return true; /* Camp / Rest modal SCREEN_MOD pushed above map */
+    }
+    return false;
+}
+
 static void render_to_argb(CPU *c) {
     detect_vga_geometry();
     ensure_texture(g_fb_w, g_fb_h);
@@ -357,11 +399,17 @@ static void render_to_argb(CPU *c) {
             g_argb_buf[i] = g_palette[src[i]];
         }
 
-        /* In 480x240 widescreen, seamlessly fill unused right margins of 360px fixed artwork */
+        /* In 480x240 widescreen, seamlessly fill unused right margins of 360px fixed artwork
+           from Albion's pristine, cursor-free 360x240 SLAB bitmap (handle at 0x00347094). */
         if (g_fb_w == 480 && g_fb_h == 240) {
+            uint32_t slab_ptr = mem_handle_to_ptr(c, mem_r32(c, 0x00347094u));
+            if (slab_ptr != 0u && (slab_ptr > c->mem_size || c->mem_size - slab_ptr < 360u * 240u)) {
+                slab_ptr = 0u;
+            }
+
             /* 1. Bottom status bar (Y=192..239): detect if X=360..479 is unpopulated (>85% index 0,
-                  ignoring any 16x16 mouse cursor pixels!). Fill only index-0 pixels with a clean,
-                  static dark-stone continuation (never mirroring tooltips or cursors from X=240..359). */
+                  ignoring any 16x16 mouse cursor pixels!). Fill only index-0 pixels with SLAB's
+                  rightmost 120px status bar (or static dark-stone fallback if SLAB unavailable). */
             int blank_cnt = 0, sample_cnt = 0;
             for (int y = 196; y < 236; y += 4) {
                 for (int x = 364; x < 476; x += 8) {
@@ -377,45 +425,54 @@ static void render_to_argb(CPU *c) {
                     bool is_bot_bevel = (y == 238 || y == 239);
                     for (int x = 360; x < 480; x++) {
                         if (srow[x] != 0) continue; /* Preserve Albion's mouse cursor / sprites on top */
-                        bool is_r_bevel = (x >= 478);
-                        if (is_top_bevel) {
-                            row[x] = (y == 192) ? 0xFF4A443Cu : 0xFF34302Au;
-                        } else if (is_bot_bevel || is_r_bevel) {
-                            row[x] = 0xFF141210u;
+                        if (slab_ptr != 0u) {
+                            uint8_t sidx = mem_r8(c, slab_ptr + (uint32_t)(y * 360 + 240 + (x - 360)));
+                            row[x] = g_palette[sidx];
                         } else {
-                            /* Subtle dark carved-stone grain matching Albion's status bar palette */
-                            uint32_t h = (uint32_t)(x * 374761393u + y * 668265263u);
-                            h = (h ^ (h >> 13)) * 1274126177u;
-                            int grain = (int)((h >> 24) & 7u) - 3;
-                            int r = 34 + grain;
-                            int g = 30 + grain;
-                            int b = 27 + grain;
-                            row[x] = 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+                            bool is_r_bevel = (x >= 478);
+                            if (is_top_bevel) {
+                                row[x] = (y == 192) ? 0xFF4A443Cu : 0xFF34302Au;
+                            } else if (is_bot_bevel || is_r_bevel) {
+                                row[x] = 0xFF141210u;
+                            } else {
+                                /* Subtle dark carved-stone grain matching Albion's status bar palette */
+                                uint32_t h = (uint32_t)(x * 374761393u + y * 668265263u);
+                                h = (h ^ (h >> 13)) * 1274126177u;
+                                int grain = (int)((h >> 24) & 7u) - 3;
+                                int r = 34 + grain;
+                                int g = 30 + grain;
+                                int b = 27 + grain;
+                                row[x] = 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+                            }
                         }
                     }
                 }
             }
 
             /* 2. Centered 360px screens (e.g. Main Menu / Title at X=60..419): if X=420..479 is >85% blank,
-                  fill only index-0 pixels with a clean stone pillar matching X=0..59 (cursor stays on top). */
-            int up_blank = 0, up_cnt = 0;
-            for (int y = 8; y < 184; y += 8) {
-                for (int x = 424; x < 478; x += 6) {
-                    up_cnt++;
-                    if (src[y * 480 + x] == 0) up_blank++;
+                  fill only index-0 pixels from the pristine SLAB right pillar (X=300..359) so the live
+                  software mouse cursor on the left pillar is never mirrored onto the right pillar. */
+            if (!is_left_anchored_360_screen(c)) {
+                int up_blank = 0, up_cnt = 0;
+                for (int y = 8; y < 184; y += 8) {
+                    for (int x = 424; x < 478; x += 6) {
+                        up_cnt++;
+                        if (src[y * 480 + x] == 0) up_blank++;
+                    }
                 }
-            }
-            if (up_blank * 100 >= up_cnt * 85) {
-                for (int y = 0; y < 192; y++) {
-                    /* Avoid copying the version/copyright text at Y=160..191 on the left pillar */
-                    int sy = (y >= 160) ? (y - 48) : y;
-                    uint32_t *dst_row = g_argb_buf + y * 480;
-                    const uint32_t *src_row = g_argb_buf + sy * 480;
-                    const uint8_t *srow = src + y * 480;
-                    for (int x = 420; x < 480; x++) {
-                        if (srow[x] != 0) continue; /* Preserve mouse cursor on top */
-                        int sx = 59 - (x - 420);
-                        dst_row[x] = src_row[sx];
+                if (up_blank * 100 >= up_cnt * 85) {
+                    for (int y = 0; y < 192; y++) {
+                        uint32_t *dst_row = g_argb_buf + y * 480;
+                        const uint8_t *srow = src + y * 480;
+                        for (int x = 420; x < 480; x++) {
+                            if (srow[x] != 0) continue; /* Preserve mouse cursor on top */
+                            if (slab_ptr != 0u) {
+                                uint8_t sidx = mem_r8(c, slab_ptr + (uint32_t)(y * 360 + 300 + (x - 420)));
+                                dst_row[x] = g_palette[sidx];
+                            } else {
+                                dst_row[x] = 0xFF000000u;
+                            }
+                        }
                     }
                 }
             }
@@ -456,28 +513,55 @@ void video_dump_ppm(CPU *c, const char *path) {
         fwrite(rgb, 1, 3, fp);
     }
     fclose(fp);
-    fprintf(stderr, "[VIDEO] Dumped %dx%d frame (mode=0x%X, 3d=%u, mod=%u, w3d=%u, cam=%u,%u) to %s\n",
+    uint16_t scr_type = 0u;
+    query_albion_screen_state(c, &scr_type, NULL, NULL);
+    fprintf(stderr, "[VIDEO] Dumped %dx%d frame (mode=0x%X, 3d=%u, mod=%u, scr=%u, crop360=%d, w3d=%u, cam=%u,%u) to %s\n",
             g_fb_w, g_fb_h, g_video_mode,
-            mem_r16(c, 0x0034799Cu), mem_r16(c, 0x0033EEEEu), mem_r16(c, 0x0034A49Au),
+            mem_r16(c, 0x0034799Cu), mem_r16(c, 0x0033EEEEu), scr_type,
+            is_left_anchored_360_screen(c) ? 1 : 0, mem_r16(c, 0x0034A49Au),
             mem_r32(c, 0x0034A480u), mem_r32(c, 0x0034A484u), path);
+}
+
+static bool is_in_2d_map_screen(CPU *c, bool *out_has_window_mod) {
+    if (mem_r16(c, 0x0034799Cu) != 0u) return false; /* _3D_map */
+    if (mem_r16(c, 0x00353B32u) == 0u) return false; /* Map_nr */
+    if (!has_any_party_member(c)) return false;
+    if (hud_is_classic_options_open()) return false;
+    uint16_t scr_type = 0u;
+    bool has_win = false;
+    query_albion_screen_state(c, &scr_type, &has_win, NULL);
+    if (out_has_window_mod) *out_has_window_mod = has_win;
+    return (scr_type == 1u);
+}
+
+static bool is_in_2d_explore(CPU *c) {
+    bool has_win = false;
+    return is_in_2d_map_screen(c, &has_win) && !has_win && !hud_is_menu_open();
 }
 
 static bool is_in_3d_explore(CPU *c) {
     uint16_t is_3d_map = mem_r16(c, 0x0034799Cu); /* _3D_map (1 = 3D, 0 = 2D) */
     uint16_t win3d_w   = mem_r16(c, 0x0034A49Au);
     uint16_t mod_depth = mem_r16(c, 0x0033EEEEu);
-    bool key_move_3d   = (mem_r16(c, 0x00334BDCu) != 0u);
-    return (is_3d_map != 0u && win3d_w > 0u &&
-            (mod_depth <= 1u || (mod_depth == 2u && key_move_3d)) &&
+    uint16_t scr_type  = 0u;
+    bool has_win       = false;
+    query_albion_screen_state(c, &scr_type, &has_win, NULL);
+    return (is_3d_map != 0u && win3d_w > 0u && !has_win &&
+            (scr_type == 2u || (scr_type == 0u && mod_depth <= 1u)) &&
             !hud_is_menu_open() && !hud_is_classic_options_open());
 }
 
 static float    g_zoom_2d = 1.0f;
 static bool     g_classic_gfx = false; /* Instant Halo-style toggle: Original 1995 Albion vs Modern Vulkan HD */
 static bool     g_2d_fullscreen_view = false;
+static bool     g_2d_has_window_mod = false;
 static int      g_2d_port_x0 = 0;
 static uint32_t g_3d_hud_buf[640 * 360];
 static uint32_t g_2d_full_buf[480 * 192];
+
+bool video_is_modern_2d_active(void) {
+    return !g_classic_gfx && g_fb_w == 480 && g_fb_h == 240;
+}
 
 static void draw_2d_minimap(CPU *c, uint32_t *argb, int w, int h) {
     uint16_t px = mem_r16(c, 0x00353B34u);
@@ -718,15 +802,18 @@ void video_present(CPU *c) {
 
     /* Modern Borderless 2D Exploration HUD: pure 480x192 2D world (no heavy bottom stone slab)
        + transparent floating party portraits + slim health bars + contextual hover prompts! */
+    bool has_2d_win = false;
+    bool on_2d_map = is_in_2d_map_screen(c, &has_2d_win);
+    g_2d_has_window_mod = has_2d_win;
     g_2d_fullscreen_view = (!g_classic_gfx && !g_in_3d_now && g_fb_w == 480 && g_fb_h == 240 &&
-                            mem_r16(c, 0x00353B32u) != 0u && mem_r16(c, 0x00353CBEu) != 0u &&
-                            mem_r16(c, 0x0033EEEEu) <= 1u &&
-                            !hud_is_menu_open() && !hud_is_classic_options_open());
+                            on_2d_map && !hud_is_menu_open());
     if (g_2d_fullscreen_view) {
         memcpy(g_2d_full_buf, g_argb_buf, (size_t)(480 * 192) * sizeof(uint32_t));
-        render_floating_portraits(c, g_2d_full_buf, 480, 192, &g_2d_port_x0);
-        if (g_vcfg.minimap_2d) {
-            draw_2d_minimap(c, g_2d_full_buf, 480, 192);
+        if (!g_2d_has_window_mod) {
+            render_floating_portraits(c, g_2d_full_buf, 480, 192, &g_2d_port_x0);
+            if (g_vcfg.minimap_2d) {
+                draw_2d_minimap(c, g_2d_full_buf, 480, 192);
+            }
         }
         if (!g_vcfg.headless) {
             hud_render(g_2d_full_buf, 480, 192, &g_vcfg, SDL_GetTicks());
@@ -737,14 +824,11 @@ void video_present(CPU *c) {
         return;
     }
 
-    /* All Albion modal UI screens (Inventory, Character, Dialogs, Shops, Combat, Automap, Menus,
-       Cutscenes) and Classic 2D mode render strictly into [0..359, 0..239] even when the VGA Mode X
-       buffer is 480x240. Crop cleanly to 360x240 centered 4:3 in 4K so the unused 360..479 strip
-       never shows stale VRAM garbage in either Original 1995 or Modern mode! */
-    bool in_2d_map_root = (!g_in_3d_now && mem_r16(c, 0x00353B32u) != 0u &&
-                           mem_r16(c, 0x00353CBEu) != 0u && mem_r16(c, 0x0033EEEEu) <= 1u);
-    bool keep_480 = (g_classic_gfx && g_in_3d_explore) || (!g_classic_gfx && in_2d_map_root);
-    g_ui_crop_360 = (g_fb_w == 480 && g_fb_h == 240 && !keep_480);
+    /* Left-anchored 360x240 modal UI screens (Inventory, Character, Dialogs, Combat, Camp)
+       render strictly into [0..359, 0..239] even when the VGA Mode X buffer is 480x240.
+       Preserve full 480x240 for widescreen/centered-pillar screens (Title/Main Menu, Riddlemouth,
+       Automap, Classic 3D, Classic 2D) and crop only left-anchored modal screens to 360x240 4:3. */
+    g_ui_crop_360 = (g_fb_w == 480 && g_fb_h == 240 && is_left_anchored_360_screen(c));
 
     if (g_ui_crop_360) {
         for (int y = 0; y < 240; y++) {
@@ -761,7 +845,7 @@ void video_present(CPU *c) {
         return;
     }
 
-    if (!g_classic_gfx && !g_in_3d_now && g_vcfg.minimap_2d && mem_r16(c, 0x0033EEEEu) <= 1u &&
+    if (!g_classic_gfx && !g_in_3d_now && g_vcfg.minimap_2d && on_2d_map && !has_2d_win &&
         !hud_is_menu_open() && !hud_is_classic_options_open()) {
         draw_2d_minimap(c, g_argb_buf, g_fb_w, g_fb_h);
     }
@@ -1269,9 +1353,7 @@ void video_poll_events(CPU *c) {
         mem_w32(c, 0x00383604u, 96u);
     }
 
-    bool in_2d_explore_now = (!in_3d_explore && mem_r16(c, 0x0034799Cu) == 0u &&
-                              mem_r16(c, 0x00353B32u) != 0u && mem_r16(c, 0x0033EEEEu) <= 1u &&
-                              !hud_is_menu_open() && !hud_is_classic_options_open());
+    bool in_2d_explore_now = is_in_2d_explore(c);
     GamepadHooks pad_hooks = {
         .in_3d_explore = in_3d_explore,
         .in_2d_explore = in_2d_explore_now,
@@ -1387,9 +1469,7 @@ void video_poll_events(CPU *c) {
                     continue;
                 }
                 bool want_strafe = false;
-                bool in_2d_explore = (!in_3d_explore && mem_r16(c, 0x0034799Cu) == 0u &&
-                                      mem_r16(c, 0x0033EEEEu) <= 1u &&
-                                      !hud_is_menu_open() && !hud_is_classic_options_open());
+                bool in_2d_explore = is_in_2d_explore(c);
                 SDL_Keycode mapped = sym;
                 if (in_3d_explore) {
                     if (sym == SDLK_w)      mapped = SDLK_UP;
@@ -1421,9 +1501,7 @@ void video_poll_events(CPU *c) {
             }
         } else if (ev.type == SDL_KEYUP) {
             bool was_strafe = false;
-            bool in_2d_explore = (!in_3d_explore && mem_r16(c, 0x0034799Cu) == 0u &&
-                                  mem_r16(c, 0x0033EEEEu) <= 1u &&
-                                  !hud_is_menu_open() && !hud_is_classic_options_open());
+            bool in_2d_explore = is_in_2d_explore(c);
             SDL_Keycode mapped = ev.key.keysym.sym;
             if (in_3d_explore || g_strafe_a_held || g_strafe_d_held) {
                 if (mapped == SDLK_w)      mapped = SDLK_UP;
@@ -1446,9 +1524,7 @@ void video_poll_events(CPU *c) {
                 mem_w8(c, 0x0033FF24u + 0x38u, 0u);
             }
         } else if (ev.type == SDL_MOUSEWHEEL) {
-            bool in_2d_explore = (!in_3d_explore && mem_r16(c, 0x0034799Cu) == 0u &&
-                                  mem_r16(c, 0x0033EEEEu) <= 1u &&
-                                  !hud_is_menu_open() && !hud_is_classic_options_open());
+            bool in_2d_explore = is_in_2d_explore(c);
             if (in_2d_explore) {
                 /* 2D map camera zoom (1.0x .. 1.8x) */
                 g_zoom_2d += (ev.wheel.y > 0) ? 0.2f : -0.2f;
@@ -1536,7 +1612,7 @@ void video_poll_events(CPU *c) {
                 int fx = (win_w > 0) ? (mx * 480 / win_w) : 240;
                 int fy = (win_h > 0) ? (my * 192 / win_h) : 96;
                 bool hit_port = false;
-                if (g_3d_port_count > 0 && fy >= 160 && fy < 192) {
+                if (!g_2d_has_window_mod && g_3d_port_count > 0 && fy >= 160 && fy < 192) {
                     for (int idx = 0; idx < g_3d_port_count; idx++) {
                         int px0 = g_2d_port_x0 + idx * 27;
                         if (fx >= px0 && fx < px0 + 22) {

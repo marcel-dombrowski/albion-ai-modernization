@@ -443,6 +443,12 @@ int main(int argc, char **argv) {
                 }
             }
 
+            /* Keep 2D pop-up menus (Do_PUM) completely inside the 480x192 borderless viewport */
+            if (ip == 0x002782C1u && video_is_modern_2d_active() && mem_r16(&cpu, 0x0034799Cu) == 0u) {
+                int16_t py = (int16_t)(cpu.r[REG_EDX] & 0xFFFFu);
+                if (py > 100) cpu.r[REG_EDX] = 100u;
+            }
+
             uint16_t cid = 0;
             if (ip >= CODE_MAP_BASE && ip < CODE_MAP_BASE + CODE_MAP_SIZE) {
                 cid = g_chunk_map[ip - CODE_MAP_BASE];

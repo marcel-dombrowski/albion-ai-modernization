@@ -69,6 +69,7 @@ void video_dump_ppm(CPU *c, const char *path);
 void video_poll_events(CPU *c);
 void video_int10(CPU *c, uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint32_t *edx,
                  uint32_t *esi, uint32_t *edi, uint16_t *es, uint32_t *eflags);
+bool video_is_modern_2d_active(void);
 
 /* Keyboard & Mouse */
 void kbd_int16(CPU *c, uint32_t *eax, uint32_t *eflags);
