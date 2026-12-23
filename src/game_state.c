@@ -84,6 +84,15 @@ bool is_in_3d_explore(CPU *c) {
     return is_in_3d_map_screen(c, &has_win) && !has_win;
 }
 
+bool is_safe_to_save(CPU *c) {
+    if (mem_r16(c, G_MODULE_STACK_INDEX) != 1u) return false;
+    if (mem_r16(c, G_RESTART_GAME_FLAG) != 0u || mem_r16(c, G_QUIT_GAME_FLAG) != 0u) return false;
+    if (mem_r16(c, G_MAP_ACTIVE) == 0u || mem_r16(c, G_IN_DIALOGUE) != 0u || mem_r16(c, G_MAP2D_SCRIPT_CAMERA) != 0u) return false;
+    uint16_t screen_type = 0u;
+    query_albion_screen_state(c, &screen_type, NULL, NULL);
+    return (screen_type == 1u && is_in_2d_explore(c)) || (screen_type == 2u && is_in_3d_explore(c));
+}
+
 static int32_t g_pitch_3d = 0; /* Extended 3D vertical pitch: [-94..+93] native 3DM, [-220..-95] & [+94..+220] extended look */
 
 void camera3d_turn(CPU *c, int32_t delta_units) {

@@ -9,6 +9,7 @@ import argparse
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,7 @@ from le_loader import load_le  # noqa: E402
 
 LINK_ABOVE_BYTES = 50_000_000  # link the CD image, copy everything the game may write to
 TIMEOUT_S = 300
+SAVED_PLACE = 0x16  # where map, x and y stand in a save file, after the name
 DATA_IN_CODE = {0x29159D}  # a variable the recompiler also lifts as an instruction, never executed
 
 
@@ -50,7 +52,24 @@ def count_colours(ppm: Path) -> int:
     return len({pixels[i:i + 3] for i in range(0, len(pixels), 3)})
 
 
-def boot(binary: Path, source: Path, work: Path, *args: str, starts: int = 1) -> list[str]:
+def check_quicksave(game: Path, output: str, start: tuple[int, int, int]) -> list[str]:
+    """--save-test saves, loads and saves again. The last save must hold the place of the start."""
+    problems = []
+    if output.count("[SAVE] SAVES/SAVE.099 written") != 2 or output.count("[LOAD]") != 1:
+        problems.append("did not save, load and save again")
+    if list((game / "SAVES").glob("*.tmp")):
+        problems.append("a temporary save file was left behind")
+    save = game / "SAVES/SAVE.099"
+    if "written" in output and save.is_file():
+        data = save.read_bytes()
+        place = struct.unpack_from("<3H", data, SAVED_PLACE + len("Quicksave"))
+        if place != start:
+            problems.append(f"saved map, x, y {place} instead of {start}")
+    return problems
+
+
+def boot(binary: Path, source: Path, work: Path, *args: str, starts: int = 1,
+         saved_place: tuple[int, int, int] | None = None) -> list[str]:
     """Run the game and check that it kept running and drew a picture. Returns the problems."""
     game = work / "game"
     game.mkdir(parents=True)
@@ -78,6 +97,8 @@ def boot(binary: Path, source: Path, work: Path, *args: str, starts: int = 1) ->
     stops = output.count("[DIAG] Reached max_polls")
     if stops != starts:
         problems.append(f"{stops} of {starts} starts kept running until the poll limit")
+    if saved_place:
+        problems += check_quicksave(game, output, saved_place)
     if not frame.exists():
         problems.append("no frame was written")
     elif count_colours(frame) < 16:
@@ -123,17 +144,22 @@ def main() -> int:
     if not args.binary.is_file():
         parser.error(f"{args.binary} not found, run ./install.sh first")
 
+    saves = {"save and load on 2D map 300": (300, 42, 66), "save and load on 3D map 110": (110, 45, 40)}
     boots = {
         "main menu": (["--max-polls", "1500"], 1),
         "restart, as after the intro and credits": (["--max-polls", "600", "--restarts", "2"], 3),
         "2D map 300": (["--map", "300", "--max-polls", "1500"], 1),
         "3D map 110": (["--3d-test", "--max-polls", "2000", "--dump-code", "code.bin"], 1),
     }
+    for name, (start_map, x, y) in saves.items():
+        boots[name] = (["--map", str(start_map), "--x", str(x), "--y", str(y), "--save-test",
+                        "--max-polls", "6000"], 1)
     binary = args.binary.resolve()
     ok = True
     with tempfile.TemporaryDirectory(prefix="albion_test_") as tmp:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            runs = {name: pool.submit(boot, binary, args.game, Path(tmp) / str(i), *flags, starts=starts)
+            runs = {name: pool.submit(boot, binary, args.game, Path(tmp) / str(i), *flags, starts=starts,
+                                      saved_place=saves.get(name))
                     for i, (name, (flags, starts)) in enumerate(boots.items())}
             for name, run in runs.items():
                 ok &= report(name, run.result())

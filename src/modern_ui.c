@@ -168,6 +168,7 @@ static bool     g_classic_options_open = false; /* True while Albion's real Opti
 static bool     g_standalone_open = false;      /* True if opened via F12 outside Albion's Options menu */
 static bool     g_req_quicksave = false;
 static bool     g_req_quickload = false;
+static uint32_t g_req_ms = 0;                   /* When the last of the two was asked for */
 static int      g_menu_tab = 0;                 /* 0 = Classic, 1 = Modern, 2 = TTS & Voices, 3 = More Cast */
 static int      g_hud_mx = -1, g_hud_my = -1;
 static uint16_t g_hover_triggers = 0;
@@ -181,10 +182,18 @@ void hud_show_toast(const char *msg) {
     g_toast_until_ms = SDL_GetTicks() + 2600u;
 }
 
-void hud_request_quicksave(void)   { g_req_quicksave = true; }
-void hud_request_quickload(void)   { g_req_quickload = true; }
+void hud_request_quicksave(void)   { g_req_quicksave = true; g_req_ms = SDL_GetTicks(); }
+void hud_request_quickload(void)   { g_req_quickload = true; g_req_ms = SDL_GetTicks(); }
 bool hud_consume_quicksave(void)   { bool r = g_req_quicksave; g_req_quicksave = false; return r; }
 bool hud_consume_quickload(void)   { bool r = g_req_quickload; g_req_quickload = false; return r; }
+
+/* The game only takes requests in its outer loop. That stands still during menus, dialogues, text
+   windows and fights, so drop a request it did not take instead of saving at some later time. */
+static void drop_stale_requests(uint32_t now_ms) {
+    if (!(g_req_quicksave || g_req_quickload) || now_ms - g_req_ms < 400u) return;
+    hud_show_toast(g_req_quicksave ? HUD_MSG_CANNOT_SAVE : HUD_MSG_CANNOT_LOAD);
+    g_req_quicksave = g_req_quickload = false;
+}
 
 void hud_set_classic_options_open(bool open) {
     g_classic_options_open = open;
@@ -509,6 +518,7 @@ static void draw_cursor(uint32_t *argb, int w, int h, int mx, int my) {
 void hud_render(uint32_t *argb, int w, int h, const VideoConfig *cfg, uint32_t now_ms) {
     g_last_w = w;
     g_last_h = h;
+    drop_stale_requests(now_ms);
 
     bool show_tabs = (g_classic_options_open || g_standalone_open);
     bool show_panel = (g_classic_options_open && g_menu_tab != 0) || g_standalone_open;

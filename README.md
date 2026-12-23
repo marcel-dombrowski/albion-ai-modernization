@@ -79,7 +79,7 @@ Jump straight into a 3D city (Jirinaar, Map 110) to test the Vulkan 3D renderer 
 | `F3` | Toggle Kokoro-82M TTS Speech |
 | `F4` | Toggle Audio Mute |
 | `F5` | Quicksave (Slot 99) |
-| `F9` / `Shift+F5` | Quickload (Slot 99 / Autosave Slot 98) |
+| `F9` / `Shift+F5` | Quickload (Slot 99, or Autosave Slot 98 if there is no quicksave) |
 | `F6` / `Tab` | Toggle 3D Mouselook Capture |
 | `F7` | Toggle 3D 30° Snap-Turn |
 | `F8` | Toggle 3D Motion-Sickness Comfort Mode |

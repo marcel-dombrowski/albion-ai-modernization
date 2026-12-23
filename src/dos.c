@@ -8,6 +8,7 @@
 #include <dirent.h>
 #include <unistd.h>
 #include <errno.h>
+#include <fcntl.h>
 
 #define MAX_DOS_FILES 128
 #define PSP_LIN_ADDR  0x00001000u
@@ -216,6 +217,67 @@ static bool resolve_host_path(const char *dos_path, char *out, size_t out_sz, bo
     return true;
 }
 
+/* ---- Replacing a file safely, see dos.h ---- */
+
+static struct {
+    bool active;
+    bool write_failed;
+    char target[512];
+    char temp[520];
+} g_replace;
+
+static bool is_file_open(const char *host_path) {
+    for (int i = 5; i < MAX_DOS_FILES; i++) {
+        if (g_files[i].in_use && g_files[i].fp && strcmp(g_files[i].host_path, host_path) == 0) return true;
+    }
+    return false;
+}
+
+void dos_replace_begin(const char *dos_path) {
+    memset(&g_replace, 0, sizeof(g_replace));
+    if (!resolve_host_path(dos_path, g_replace.target, sizeof(g_replace.target), true)) return;
+    snprintf(g_replace.temp, sizeof(g_replace.temp), "%s.tmp", g_replace.target);
+    unlink(g_replace.temp); /* left over if the port was killed while saving */
+    g_replace.active = true;
+}
+
+static bool sync_path(const char *path, int flags) {
+    int fd = open(path, flags);
+    if (fd < 0) return false;
+    bool ok = fsync(fd) == 0;
+    close(fd);
+    return ok;
+}
+
+bool dos_replace_end(bool keep) {
+    if (!g_replace.active) return false;
+    g_replace.active = false;
+    struct stat st;
+    bool ok = keep && !g_replace.write_failed && !is_file_open(g_replace.temp) &&
+              stat(g_replace.temp, &st) == 0 && st.st_size > 0 && sync_path(g_replace.temp, O_RDONLY) &&
+              rename(g_replace.temp, g_replace.target) == 0;
+    if (!ok) {
+        unlink(g_replace.temp);
+        return false;
+    }
+    char *slash = strrchr(g_replace.target, '/');
+    if (slash) {
+        *slash = '\0';
+        sync_path(g_replace.target, O_RDONLY | O_DIRECTORY);
+    }
+    return true;
+}
+
+/* resolve_host_path for the game's file functions: leads to the temporary file while one is replaced */
+static bool resolve_game_path(const char *dos_path, char *out, size_t out_sz, bool for_create) {
+    if (g_replace.active && resolve_host_path(dos_path, out, out_sz, true) &&
+        strcmp(out, g_replace.target) == 0) {
+        snprintf(out, out_sz, "%s", g_replace.temp);
+        return for_create || access(out, F_OK) == 0;
+    }
+    return resolve_host_path(dos_path, out, out_sz, for_create);
+}
+
 static bool wild_match_ci(const char *pat, const char *str) {
     while (*pat) {
         if (*pat == '*') {
@@ -321,6 +383,7 @@ void dos_init(CPU *c, const char *data_dir, const char *cmdline) {
 }
 
 void dos_shutdown(void) {
+    dos_replace_end(false);
     for (int i = 5; i < MAX_DOS_FILES; i++) {
         if (g_files[i].in_use && g_files[i].fp) {
             fclose(g_files[i].fp);
@@ -450,7 +513,7 @@ static void dos_int21(CPU *c, uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint3
         case 0x3C: { /* Create / truncate file */
             char dpath[256], hpath[512];
             read_guest_str(c, ds_base + *edx, dpath, sizeof(dpath));
-            if (!resolve_host_path(dpath, hpath, sizeof(hpath), true)) {
+            if (!resolve_game_path(dpath, hpath, sizeof(hpath), true)) {
                 *eflags |= FLAG_CF;
                 *eax = 3u;
                 break;
@@ -476,7 +539,7 @@ static void dos_int21(CPU *c, uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint3
             const char *fmode = (mode == 0) ? "rb" : ((mode == 1) ? "r+b" : "r+b");
 
             /* Try host directory first (unless explicitly D:) */
-            if (resolve_host_path(dpath, hpath, sizeof(hpath), false)) {
+            if (resolve_game_path(dpath, hpath, sizeof(hpath), false)) {
                 FILE *fp = fopen(hpath, fmode);
                 if (!fp && mode != 0) fp = fopen(hpath, "rb");
                 if (fp) {
@@ -547,15 +610,24 @@ static void dos_int21(CPU *c, uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint3
             if (h < 5 || h >= MAX_DOS_FILES || !g_files[h].in_use || g_files[h].is_iso || !g_files[h].fp) {
                 *eflags |= FLAG_CF; *eax = 6u; break;
             }
+            if (cnt == 0) { /* DOS cuts the file off here; the game empties old saves this way */
+                fflush(g_files[h].fp);
+                if (ftruncate(fileno(g_files[h].fp), ftell(g_files[h].fp)) != 0) { *eflags |= FLAG_CF; *eax = 5u; break; }
+                *eax = 0;
+                break;
+            }
             size_t n = fwrite(c->mem + src, 1, cnt, g_files[h].fp);
-            fflush(g_files[h].fp);
+            if (fflush(g_files[h].fp) != 0) n = 0;
+            if (n != cnt && g_replace.active && strcmp(g_files[h].host_path, g_replace.temp) == 0) {
+                g_replace.write_failed = true;
+            }
             *eax = (uint32_t)n;
             break;
         }
         case 0x41: { /* Delete file */
             char dpath[256], hpath[512];
             read_guest_str(c, ds_base + *edx, dpath, sizeof(dpath));
-            if (resolve_host_path(dpath, hpath, sizeof(hpath), false) && unlink(hpath) == 0) {
+            if (resolve_game_path(dpath, hpath, sizeof(hpath), false) && unlink(hpath) == 0) {
                 *eax = 0;
             } else {
                 *eflags |= FLAG_CF; *eax = 2u;

@@ -85,6 +85,7 @@ static void print_usage(const char *prog) {
     printf("  --headless           Run without opening an SDL2 window (diagnostic mode)\n");
     printf("  --max-steps N        Stop after N dispatch iterations (diagnostic mode)\n");
     printf("  --max-polls N        Stop after N timer polls (diagnostic mode)\n");
+    printf("  --save-test          Quicksave, quickload and quicksave again after the start (diagnostic mode)\n");
     printf("  --restarts N         Restart the game N times after it stops, as after a video (diagnostic mode)\n");
     printf("  --dump-frame FILE    Write the last frame to FILE as a PPM image (diagnostic mode)\n");
     printf("  --dump-code FILE     Write the game's code segments to FILE on exit (diagnostic mode)\n");
@@ -176,6 +177,7 @@ int main(int argc, char **argv) {
     uint64_t max_steps = 0;
     uint16_t start_map = 0, start_x = 45, start_y = 40;
     int      restarts = 0;
+    bool     save_test = false;
     const char *dump_code_path = NULL;
 
     /* Load persisted user preferences first; CLI flags override them */
@@ -238,6 +240,8 @@ int main(int argc, char **argv) {
             vcfg.headless = true;
         } else if (strcmp(argv[i], "--max-steps") == 0 && i + 1 < argc) {
             max_steps = strtoull(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--save-test") == 0) {
+            save_test = true;
         } else if (strcmp(argv[i], "--restarts") == 0 && i + 1 < argc) {
             restarts = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--dump-code") == 0 && i + 1 < argc) {
@@ -271,6 +275,7 @@ int main(int argc, char **argv) {
             .data_dir = data_dir,
             .widescreen = vcfg.widescreen,
             .headless = vcfg.headless,
+            .save_test = save_test,
             .start_map = start_map,
             .start_x = start_x,
             .start_y = start_y,

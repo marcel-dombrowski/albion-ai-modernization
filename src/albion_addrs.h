@@ -14,9 +14,11 @@
 
 /* Module system */
 #define G_LOAD_GAME_NR                0x00334584u  /* Save slot to load on restart (99 also skips the intro cutscene) */
-#define G_MODULE_STACK_INDEX          0x0033EEEEu  /* Depth of the module stack; 0 is the outer game loop */
+#define G_MODULE_STACK_INDEX          0x0033EEEEu  /* Depth of the module stack: 1 on a map, more in menus and windows */
 #define G_MODULE_STACK                0x00379164u  /* 30-byte entries: +2 module type (u8), +4 screen type (u16) */
 #define G_RESTART_GAME_FLAG           0x00347132u
+#define G_QUIT_GAME_FLAG              0x00347122u
+#define G_MAP_ACTIVE                  0x00334BD4u  /* 0 while a map is being left or loaded */
 
 /* Screen and window layout */
 #define G_VESA_MODE100_WIDTH          0x0033FD6Au
@@ -148,7 +150,7 @@
 /* Functions */
 #define FN_MAP2D_ALLOC_VIEW           0x00217C31u  /* Allocates the scroll buffer and centres the view on the party */
 #define FN_FREE_SCROLL_BUFFER         0x0026C786u  /* EAX = scroll buffer */
-#define FN_SAVE_GAME_STATE            0x00224842u  /* EAX = slot, EDX = name */
+#define FN_SAVE_GAME_STATE            0x00224842u  /* EAX = slot, EDX = name; returns 1 if it worked */
 #define FN_GET_EVENT_TRIGGERS         0x00231EBDu  /* EAX = x, EDX = y, EBX = 0xFFFF */
 #define FN_SEARCH_2D_NPC              0x00242593u  /* EAX = x, EDX = y */
 #define FN_SHOW_MOUSE_PTR             0x0028A798u  /* EAX = GTO */
@@ -159,7 +161,7 @@
 
 /* Hooks: Game flow */
 #define HOOK_GAME_START               0x00210D74u  /* New game / load dispatcher */
-#define HOOK_MAIN_LOOP                0x00210DE5u  /* Top of the outer game loop, a safe point to call into the game */
+#define HOOK_MAIN_LOOP                0x00210DE5u  /* In the outer game loop, a safe point to call into the game */
 #define HOOK_DUPLICATE_SYSTEM_TEXT    0x00243E9Du  /* Parsing SYSTEXTS, number already used. [EBP-0xC] = number */
 #define HOOK_INIT_SCREEN_LAYOUT       0x002112DCu
 #define HOOK_MAP2D_INIT               0x00213399u  /* The 2D map view size was just set */

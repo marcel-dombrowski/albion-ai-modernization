@@ -8,6 +8,7 @@
 #include "custom_cursors.h"
 #include "dos.h"
 #include "game_hooks.h"
+#include "game_state.h"
 #include "map2d_view.h"
 #include "modern_ui.h"
 #include "tts_engine.h"
@@ -21,6 +22,7 @@
 
 #define QUICKSAVE_SLOT 99u
 #define AUTOSAVE_SLOT  98u
+#define AUTOSAVE_RETRY_MS 60000u
 
 /* Unused guest memory for strings passed to the game */
 #define GUEST_SCRATCH_STR 0x003D8000u
@@ -44,8 +46,13 @@ static bool            g_start_map_done;
 
 static struct {
     bool     armed;
-    uint32_t last_ms;
-} g_autosave;
+    uint32_t last_ms;         /* last save or load, the autosave interval counts from here */
+    bool     autosave_failed;
+    uint32_t failed_ms;
+    uint16_t running_slot;    /* the game is saving to this slot, 0 = not saving */
+    uint32_t regs[8];         /* registers from before the call */
+    uint32_t test_passes;
+} g_save;
 
 static struct {
     HoverStage stage;
@@ -70,7 +77,7 @@ static void return_from_guest_fn(CPU *c) {
 void hooks_init(CPU *c, const GameHooksConfig *cfg) {
     g_cfg = *cfg;
     g_start_map_done = false;
-    memset(&g_autosave, 0, sizeof(g_autosave));
+    memset(&g_save, 0, sizeof(g_save));
     memset(&g_hover, 0, sizeof(g_hover));
     g_hover.last_x = g_hover.last_y = 0xFFFFu;
     hud_set_classic_options_open(false);
@@ -108,11 +115,38 @@ static bool on_start_map(CPU *c, uint32_t ip) {
 /* ---- Quicksave (F5), quickload (F9 / Shift+F5) and periodic autosave ---- */
 
 static void call_save_game(CPU *c, uint16_t slot, const char *name) {
+    char path[32];
+    snprintf(path, sizeof(path), "SAVES\\SAVE.%03u", slot);
+    dos_replace_begin(path);
+
+    g_save.running_slot = slot;
+    memcpy(g_save.regs, c->r, sizeof(g_save.regs));
     memcpy(c->mem + GUEST_SCRATCH_STR, name, strlen(name) + 1);
     c->r[REG_EAX] = slot;
     c->r[REG_EDX] = GUEST_SCRATCH_STR;
     call_from_main_loop(c, FN_SAVE_GAME_STATE);
-    fprintf(stderr, "[SAVE] %s -> SAVES/SAVE.%03u\n", name, slot);
+}
+
+/* The game is back from saving. Only now it is known whether that worked. */
+static void finish_save_game(CPU *c, uint32_t now_ms) {
+    uint16_t slot = g_save.running_slot;
+    bool is_quicksave = (slot == QUICKSAVE_SLOT);
+    bool ok = dos_replace_end((c->r[REG_EAX] & 0xFFFFu) == 1u);
+    memcpy(c->r, g_save.regs, sizeof(g_save.regs));
+    g_save.running_slot = 0;
+
+    if (ok) {
+        g_save.last_ms = now_ms;
+        g_save.autosave_failed = false;
+        hud_show_toast(is_quicksave ? "QUICKSAVE SAVED (SLOT 99)" : "AUTOSAVE SAVED (SLOT 98)");
+    } else {
+        if (!is_quicksave) {
+            g_save.autosave_failed = true;
+            g_save.failed_ms = now_ms;
+        }
+        hud_show_toast(is_quicksave ? "QUICKSAVE FAILED - OLD SAVE KEPT" : "AUTOSAVE FAILED - OLD SAVE KEPT");
+    }
+    fprintf(stderr, "[SAVE] SAVES/SAVE.%03u %s\n", slot, ok ? "written" : "FAILED, the old file was kept");
 }
 
 static bool save_exists(uint16_t slot) {
@@ -121,7 +155,7 @@ static bool save_exists(uint16_t slot) {
     return access(path, R_OK) == 0;
 }
 
-static void request_quickload(CPU *c) {
+static void request_quickload(CPU *c, uint32_t now_ms) {
     uint16_t slot = 0;
     if (save_exists(QUICKSAVE_SLOT)) slot = QUICKSAVE_SLOT;
     else if (save_exists(AUTOSAVE_SLOT)) slot = AUTOSAVE_SLOT;
@@ -131,29 +165,50 @@ static void request_quickload(CPU *c) {
     }
     mem_w16(c, G_RESTART_GAME_FLAG, 1u);
     mem_w16(c, G_LOAD_GAME_NR, slot);
+    g_save.last_ms = now_ms;
     hud_show_toast(slot == QUICKSAVE_SLOT ? "QUICKLOADING (SLOT 99)..." : "LOADING AUTOSAVE (SLOT 98)...");
     fprintf(stderr, "[LOAD] Quickload -> SAVES/SAVE.%03u\n", slot);
 }
 
+static bool autosave_due(uint32_t now_ms) {
+    int mins = video_config()->autosave_mins;
+    if (mins <= 0 || now_ms - g_save.last_ms < (uint32_t)mins * 60000u) return false;
+    return !g_save.autosave_failed || now_ms - g_save.failed_ms >= AUTOSAVE_RETRY_MS;
+}
+
+/* --save-test: save, load that and save again, as a player would with F5 and F9 */
+static void run_save_test(void) {
+    g_save.test_passes++;
+    if (g_save.test_passes == 100u || g_save.test_passes == 300u) hud_request_quicksave();
+    if (g_save.test_passes == 200u) hud_request_quickload();
+}
+
+/* Reached once per pass of the outer loop. An autosave that is due waits here for a safe moment. */
 static bool on_save_and_load(CPU *c, uint32_t now_ms) {
-    if (!g_autosave.armed) {
-        g_autosave.armed = true;
-        g_autosave.last_ms = now_ms;
+    if (g_save.running_slot != 0) finish_save_game(c, now_ms);
+    if (!g_save.armed) {
+        g_save.armed = true;
+        g_save.last_ms = now_ms;
     }
-    if (hud_consume_quicksave()) {
-        g_autosave.last_ms = now_ms;
+    if (g_cfg.save_test) run_save_test();
+
+    bool save = hud_consume_quicksave();
+    bool load = hud_consume_quickload();
+    if (!is_safe_to_save(c)) {
+        if (save) hud_show_toast(HUD_MSG_CANNOT_SAVE);
+        else if (load) hud_show_toast(HUD_MSG_CANNOT_LOAD);
+        return false;
+    }
+    if (save) {
         call_save_game(c, QUICKSAVE_SLOT, "Quicksave");
-        hud_show_toast("QUICKSAVE SAVED (SLOT 99)");
         return true;
     }
-    if (hud_consume_quickload()) {
-        request_quickload(c);
+    if (load) {
+        request_quickload(c, now_ms);
+        return false;
     }
-    int mins = video_config()->autosave_mins;
-    if (mins > 0 && (now_ms - g_autosave.last_ms) >= (uint32_t)mins * 60000u) {
-        g_autosave.last_ms = now_ms;
+    if (autosave_due(now_ms)) {
         call_save_game(c, AUTOSAVE_SLOT, "Autosave");
-        hud_show_toast("AUTOSAVE SAVED (SLOT 98)");
         return true;
     }
     return false;
@@ -261,9 +316,10 @@ static bool restore_original_cursor(CPU *c) {
 }
 
 static bool on_main_loop(CPU *c) {
-    if (mem_r16(c, G_MODULE_STACK_INDEX) != 0u) return restore_original_cursor(c);
     uint32_t now_ms = SDL_GetTicks();
-    return on_save_and_load(c, now_ms) || on_hover(c, now_ms);
+    if (on_save_and_load(c, now_ms)) return true;
+    if (mem_r16(c, G_MODULE_STACK_INDEX) != 0u) return restore_original_cursor(c);
+    return on_hover(c, now_ms);
 }
 
 /* ---- Widescreen layout ---- */

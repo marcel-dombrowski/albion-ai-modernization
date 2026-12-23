@@ -21,6 +21,9 @@ bool is_in_3d_map_screen(CPU *c, bool *out_has_window_mod);
 bool is_in_2d_explore(CPU *c);
 bool is_in_3d_explore(CPU *c);
 
+/* On a map with nothing going on that a save or load could disturb */
+bool is_safe_to_save(CPU *c);
+
 /* 3D camera. Pitch goes beyond what the game itself can show; the Vulkan view uses all of it. */
 void    camera3d_turn(CPU *c, int32_t delta_units);
 void    camera3d_pitch(CPU *c, int32_t delta_px);

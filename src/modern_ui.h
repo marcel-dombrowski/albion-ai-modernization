@@ -21,6 +21,8 @@ void hud_get_mouse_pos(int *gx, int *gy);
 /* Hover interactable cursor state (bitmask from Albion Get_event_triggers / NPC check) */
 void hud_set_hover_triggers(uint16_t triggers);
 /* Quicksave (F5) / Quickload (F9 or Shift+F5) requests consumed safely in main.c */
+#define HUD_MSG_CANNOT_SAVE "CAN'T SAVE RIGHT NOW"
+#define HUD_MSG_CANNOT_LOAD "CAN'T LOAD RIGHT NOW"
 void hud_request_quicksave(void);
 void hud_request_quickload(void);
 bool hud_consume_quicksave(void);

@@ -25,6 +25,12 @@ void dos_set_headless(bool headless);
 void dos_set_speed_mode(int mode); /* 0 = 1.0x, 1 = 1.5x, 2 = 2.0x */
 void pit_io_out8(uint16_t port, uint8_t val);
 
+/* Replace a file safely: between begin and end, everything the game does to dos_path happens to a
+   temporary file next to it. dos_replace_end puts that in place of the old file, but only if keep
+   is set and the file was written completely; otherwise the old file stays as it was. */
+void dos_replace_begin(const char *dos_path);
+bool dos_replace_end(bool keep); /* true if the file was replaced */
+
 #define FILTER_NEAREST    0
 #define FILTER_LINEAR     1
 #define FILTER_SHARP      2

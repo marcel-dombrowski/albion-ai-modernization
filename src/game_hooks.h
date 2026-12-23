@@ -9,6 +9,7 @@ typedef struct GameHooksConfig {
     const char *data_dir;
     bool        widescreen;
     bool        headless;
+    bool        save_test; /* quicksave, quickload and quicksave again on the start map */
     uint16_t    start_map; /* 0 = normal boot; otherwise skip the menu and start on this map */
     uint16_t    start_x;
     uint16_t    start_y;
