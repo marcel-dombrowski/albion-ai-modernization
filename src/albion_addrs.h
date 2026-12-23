@@ -159,7 +159,7 @@
 #define FN_SAVE_GAME_STATE            0x00224842u  /* EAX = slot, EDX = name; returns 1 if it worked */
 #define FN_GET_EVENT_TRIGGERS         0x00231EBDu  /* EAX = x, EDX = y, EBX = 0xFFFF */
 #define FN_SEARCH_2D_NPC              0x00242593u  /* EAX = x, EDX = y */
-#define FN_SHOW_MOUSE_PTR             0x0028A798u  /* EAX = GTO */
+#define FN_SHOW_MOUSE_PTR             0x0028A6F0u  /* EAX = GTO */
 
 /* Hooks: 3D view */
 #define HOOK_VIEW3D_DRAW              0x00294A76u  /* Sets up the camera and draws the 3D view with the game's own renderer */
