@@ -30,20 +30,6 @@
 /* Unused guest memory for strings passed to the game */
 #define GUEST_SCRATCH_STR 0x003D8000u
 
-/* Event trigger bits, as returned by Get_event_triggers */
-#define TRIGGER_LOOK 0x02u
-#define TRIGGER_GRAB 0x04u
-#define TRIGGER_TALK 0x08u
-#define TRIGGER_ITEM 0x10u
-#define TRIGGER_ANY  0x1Eu
-
-/* The hover query calls two game functions, so it runs over several main loop passes */
-typedef enum HoverStage {
-    HOVER_IDLE,
-    HOVER_WAIT_NPC,     /* Search_2D_NPC was called, its result is in EAX */
-    HOVER_WAIT_TRIGGERS /* Get_event_triggers was called, its result is in EAX */
-} HoverStage;
-
 static GameHooksConfig g_cfg;
 static bool            g_start_map_done;
 
@@ -56,16 +42,6 @@ static struct {
     uint32_t regs[8];         /* registers from before the call */
     uint32_t test_passes;
 } g_save;
-
-static struct {
-    HoverStage stage;
-    uint16_t   x, y;
-    uint16_t   last_x, last_y;
-    uint32_t   last_ms;
-    uint32_t   original; /* the game's own cursor graphic */
-    uint32_t   active;   /* custom cursor now shown, 0 = the game's own */
-    uint32_t   desired;
-} g_hover;
 
 /* Make the game call one of its own functions and come back to the top of its main loop */
 static void call_from_main_loop(CPU *c, uint32_t fn) {
@@ -81,8 +57,6 @@ void hooks_init(CPU *c, const GameHooksConfig *cfg) {
     g_cfg = *cfg;
     g_start_map_done = false;
     memset(&g_save, 0, sizeof(g_save));
-    memset(&g_hover, 0, sizeof(g_hover));
-    g_hover.last_x = g_hover.last_y = 0xFFFFu;
     hud_set_classic_options_open(false);
 
     /* True 16:9 widescreen (480x240 at 8:9 CRT PAR = exact 16:9, zero stretch): patch VESA mode 0x100 */
@@ -241,114 +215,6 @@ static bool on_save_and_load(CPU *c, uint32_t now_ms) {
     return false;
 }
 
-/* ---- Context-sensitive cursors: ask the game what is under the mouse on 2D maps ---- */
-
-static uint32_t cursor_for_triggers(uint16_t triggers) {
-    if (triggers & TRIGGER_TALK) return GTO_CURSOR_TALK;
-    if (triggers & TRIGGER_GRAB) return GTO_CURSOR_GRAB;
-    if (triggers & TRIGGER_ITEM) return GTO_CURSOR_ITEM;
-    if (triggers & TRIGGER_LOOK) return GTO_CURSOR_LOOK;
-    return 0u;
-}
-
-static uint16_t hud_trigger_for_cursor(uint32_t cursor) {
-    switch (cursor) {
-        case GTO_CURSOR_TALK: return 1;
-        case GTO_CURSOR_GRAB: return 2;
-        case GTO_CURSOR_LOOK: return 3;
-        case GTO_CURSOR_ITEM: return 4;
-        default:              return 0;
-    }
-}
-
-static uint16_t npc_triggers(CPU *c, uint16_t npc) {
-    uint32_t off = (uint32_t)npc << 7;
-    if (mem_r16(c, G_VNPC_EVENT + off) != 0xFFFFu) return mem_r16(c, G_VNPC_TRIGGERS + off);
-    return (mem_r8(c, G_VNPC_TYPE + off) <= 1u) ? TRIGGER_TALK : 0u;
-}
-
-static void show_cursor(CPU *c, uint32_t gto) {
-    c->r[REG_EAX] = gto;
-    call_from_main_loop(c, FN_SHOW_MOUSE_PTR);
-}
-
-/* Start a query if the mouse moved to another tile, or the last answer is getting old */
-static bool start_hover_query(CPU *c, uint32_t now_ms) {
-    if (g_cfg.headless) return false;
-    int gx = -1, gy = -1;
-    hud_get_mouse_pos(&gx, &gy);
-    if (mem_r16(c, G_IS_3D_MAP) != 0 || gx < 0 || gy < 0 || gy >= map2d_view_height(c) ||
-        gx < map2d_view_x(c) || gx >= 480 - map2d_view_x(c) || video_mouse_on_portrait() || hud_is_menu_open()) {
-        g_hover.desired = 0u;
-        g_hover.last_x = g_hover.last_y = 0xFFFFu;
-        return false;
-    }
-    int fine_x = (int)(mem_r32(c, G_SCROLL_X) & 15u);
-    int fine_y = (int)(mem_r32(c, G_SCROLL_Y) & 15u);
-    uint16_t x = (uint16_t)(((gx - map2d_view_x(c) + fine_x) >> 4) + mem_r16(c, G_MAP_WINDOW_X) + 1);
-    uint16_t y = (uint16_t)(((gy + fine_y) >> 4) + mem_r16(c, G_MAP_WINDOW_Y) + 1);
-    if (x == g_hover.last_x && y == g_hover.last_y && (now_ms - g_hover.last_ms) <= 250u) return false;
-
-    g_hover.last_x = g_hover.x = x;
-    g_hover.last_y = g_hover.y = y;
-    g_hover.last_ms = now_ms;
-    g_hover.stage = HOVER_WAIT_NPC;
-    c->r[REG_EAX] = x;
-    c->r[REG_EDX] = y;
-    call_from_main_loop(c, FN_SEARCH_2D_NPC);
-    return true;
-}
-
-static bool on_hover(CPU *c, uint32_t now_ms) {
-    if (g_hover.stage == HOVER_WAIT_NPC) {
-        uint16_t npc = (uint16_t)(c->r[REG_EAX] & 0xFFFFu);
-        uint16_t triggers = (npc < 96u) ? npc_triggers(c, npc) : 0u;
-        if (triggers == 0) {
-            /* No NPC with something to do here, so ask about the map tile itself */
-            g_hover.stage = HOVER_WAIT_TRIGGERS;
-            c->r[REG_EAX] = g_hover.x;
-            c->r[REG_EDX] = g_hover.y;
-            c->r[REG_EBX] = 0xFFFFu;
-            call_from_main_loop(c, FN_GET_EVENT_TRIGGERS);
-            return true;
-        }
-        g_hover.desired = cursor_for_triggers(triggers);
-        g_hover.stage = HOVER_IDLE;
-    } else if (g_hover.stage == HOVER_WAIT_TRIGGERS) {
-        g_hover.desired = cursor_for_triggers((uint16_t)(c->r[REG_EAX] & TRIGGER_ANY));
-        g_hover.stage = HOVER_IDLE;
-    } else if (start_hover_query(c, now_ms)) {
-        return true;
-    }
-
-    if (g_hover.desired == g_hover.active) return false;
-    uint32_t current = mem_r32(c, G_MOUSE_PTR_GTO);
-    if (current != 0 && !is_custom_cursor_addr(current)) g_hover.original = current;
-    g_hover.active = g_hover.desired;
-    hud_set_hover_triggers(hud_trigger_for_cursor(g_hover.desired));
-    uint32_t target = g_hover.desired ? g_hover.desired : g_hover.original;
-    if (target == 0) return false;
-    show_cursor(c, target);
-    return true;
-}
-
-/* A dialog or other module opened: give the game its own cursor back */
-static bool restore_original_cursor(CPU *c) {
-    if (g_hover.active == 0 || g_hover.original == 0) return false;
-    g_hover.active = 0;
-    g_hover.desired = 0;
-    hud_set_hover_triggers(0);
-    show_cursor(c, g_hover.original);
-    return true;
-}
-
-static bool on_main_loop(CPU *c) {
-    uint32_t now_ms = SDL_GetTicks();
-    if (on_save_and_load(c, now_ms)) return true;
-    if (mem_r16(c, G_MODULE_STACK_INDEX) != 0u) return restore_original_cursor(c);
-    return on_hover(c, now_ms);
-}
-
 /* ---- Widescreen layout ---- */
 
 /* A popup menu copies the 480-wide map into the off-screen surface as its backdrop. The main menu
@@ -432,7 +298,7 @@ bool hooks_on_ip(CPU *c) {
         case HOOK_SHADE_RECT:             window3d_shade_rect(c); break;
         case HOOK_MODULE_INIT:            window3d_module_opens(c); break;
         case HOOK_FIGHT_START_ROUND: return on_fight_start_round(c);
-        case HOOK_MAIN_LOOP:     return on_main_loop(c);
+        case HOOK_MAIN_LOOP:     return on_save_and_load(c, SDL_GetTicks());
         case HOOK_VIEW3D_DRAW:   view3d_pick_begin(c); return false;
         case HOOK_VIEW3D_DRAWN:  return view3d_pick_end(c) || compare_3d_on_ip(c);
         case HOOK_DUPLICATE_SYSTEM_TEXT: return on_duplicate_system_text(c);

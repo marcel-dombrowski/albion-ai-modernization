@@ -84,9 +84,6 @@
 #define G_MAP2D_VIEW_ROWS             0x0034A444u  /* Tile rows needed for it: (height + 31) / 16 */
 #define G_MAP2D_SURFACE               0x0034A334u  /* The scroll buffer that the 2D map is drawn into */
 #define G_MAP2D_SCRIPT_CAMERA         0x00334D3Cu  /* Not 0 while a script moves the 2D view */
-#define G_VNPC_TYPE                   0x00359C5Cu  /* Live NPC records, 128 bytes each */
-#define G_VNPC_TRIGGERS               0x00359C69u
-#define G_VNPC_EVENT                  0x00359C6Bu
 
 /* Dialogue */
 #define G_IN_DIALOGUE                 0x0035E5BEu
@@ -157,9 +154,6 @@
 #define FN_MAP2D_ALLOC_VIEW           0x00217C31u  /* Allocates the scroll buffer and centres the view on the party */
 #define FN_FREE_SCROLL_BUFFER         0x0026C786u  /* EAX = scroll buffer */
 #define FN_SAVE_GAME_STATE            0x00224842u  /* EAX = slot, EDX = name; returns 1 if it worked */
-#define FN_GET_EVENT_TRIGGERS         0x00231EBDu  /* EAX = x, EDX = y, EBX = 0xFFFF */
-#define FN_SEARCH_2D_NPC              0x00242593u  /* EAX = x, EDX = y */
-#define FN_SHOW_MOUSE_PTR             0x0028A6F0u  /* EAX = GTO */
 
 /* Hooks: 3D view */
 #define HOOK_VIEW3D_DRAW              0x00294A76u  /* Sets up the camera and draws the 3D view with the game's own renderer */
