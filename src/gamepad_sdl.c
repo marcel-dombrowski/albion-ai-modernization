@@ -320,7 +320,7 @@ void gamepad_handle_event(CPU *c, const SDL_Event *ev, const GamepadHooks *h) {
                 pulse_key(c, h, 0x4Bu, 0);
                 break;
             case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
-                g_cur_x += 22.0f; if (g_cur_x > (float)(h->fb_w - 4)) g_cur_x = (float)(h->fb_w - 4);
+                g_cur_x += 22.0f; if (g_cur_x > (float)(h->screen_columns - 4)) g_cur_x = (float)(h->screen_columns - 4);
                 if (h->move_cursor) h->move_cursor(c, (int)g_cur_x, (int)g_cur_y);
                 pulse_key(c, h, 0x4Du, 0);
                 break;
@@ -427,7 +427,7 @@ void gamepad_update(CPU *c, const GamepadHooks *h) {
             g_cur_x += rx * 220.0f * dt;
             g_cur_y += ry * 220.0f * dt;
             if (g_cur_x < 0.0f) g_cur_x = 0.0f;
-            if (g_cur_x >= (float)h->fb_w) g_cur_x = (float)(h->fb_w - 1);
+            if (g_cur_x >= (float)h->screen_columns) g_cur_x = (float)(h->screen_columns - 1);
             if (g_cur_y < 0.0f) g_cur_y = 0.0f;
             if (g_cur_y >= (float)h->fb_h) g_cur_y = (float)(h->fb_h - 1);
             if (h->move_cursor) h->move_cursor(c, (int)g_cur_x, (int)g_cur_y);
@@ -443,7 +443,7 @@ void gamepad_update(CPU *c, const GamepadHooks *h) {
         g_cur_x += mx * 240.0f * dt;
         g_cur_y += my * 240.0f * dt;
         if (g_cur_x < 0.0f) g_cur_x = 0.0f;
-        if (g_cur_x >= (float)h->fb_w) g_cur_x = (float)(h->fb_w - 1);
+        if (g_cur_x >= (float)h->screen_columns) g_cur_x = (float)(h->screen_columns - 1);
         if (g_cur_y < 0.0f) g_cur_y = 0.0f;
         if (g_cur_y >= (float)h->fb_h) g_cur_y = (float)(h->fb_h - 1);
         if (h->move_cursor) h->move_cursor(c, (int)g_cur_x, (int)g_cur_y);

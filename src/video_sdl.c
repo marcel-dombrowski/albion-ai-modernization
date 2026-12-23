@@ -780,6 +780,9 @@ bool video_game_to_window(int gx, int gy, int *mx, int *my) {
 
 bool video_mouse_on_portrait(void) { return g_on_portrait; }
 
+int video_screen_columns(void) { return g_artwork_shown ? SCREEN_ARTWORK_W : g_fb_w; }
+int video_picture_column(int gx) { return g_artwork_shown ? gx + SCREEN_ARTWORK_X : gx; }
+
 void video_window_to_game(int mx, int my, int *out_gx, int *out_gy) {
     int gx = *out_gx, gy = *out_gy;
     g_on_portrait = false;

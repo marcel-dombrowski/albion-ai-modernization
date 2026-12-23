@@ -208,7 +208,7 @@ static uint8_t sdl_to_dos_scancode(SDL_Keycode sym) {
 
 static void clamp_to_screen(int *gx, int *gy) {
     if (*gx < 0) *gx = 0;
-    if (*gx >= g_fb_w) *gx = g_fb_w - 1;
+    if (*gx >= video_screen_columns()) *gx = video_screen_columns() - 1;
     if (*gy < 0) *gy = 0;
     if (*gy >= g_fb_h) *gy = g_fb_h - 1;
 }
@@ -245,7 +245,7 @@ static void pad_send_key(CPU *c, uint8_t sc, uint8_t ascii, bool down) {
 static void pad_move_cursor(CPU *c, int gx, int gy) {
     clamp_to_screen(&gx, &gy);
     mouse_set_state(gx, gy, g_mouse_buttons);
-    hud_set_mouse_pos(gx, gy);
+    hud_set_mouse_pos(video_picture_column(gx), gy);
     if (g_mouse_cb_addr && (0x01u & g_mouse_cb_mask)) {
         call_mouse_handler(c, 0x01u, g_mouse_buttons, gx, gy);
     }
@@ -541,9 +541,9 @@ static void handle_mouse(CPU *c, const SDL_Event *ev, const InputState *s) {
     g_mouse_to_panel = video_mouse_on_portrait();
     map2d_route_mouse(c, g_mouse_to_panel);
 
-    hud_set_mouse_pos(gx, gy);
+    hud_set_mouse_pos(video_picture_column(gx), gy);
     if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
-        if (hud_handle_click(gx, gy, cfg, video_window())) {
+        if (hud_handle_click(video_picture_column(gx), gy, cfg, video_window())) {
             return;
         }
     }
@@ -591,6 +591,7 @@ void video_poll_events(CPU *c) {
         .in_classic_options = hud_is_classic_options_open(),
         .fb_w = g_fb_w,
         .fb_h = g_fb_h,
+        .screen_columns = video_screen_columns(),
         .mouse_sens = cfg->mouse_sens,
         .apply_3d_yaw = camera3d_turn,
         .apply_3d_pitch = camera3d_pitch,

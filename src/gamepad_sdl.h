@@ -12,6 +12,7 @@ typedef struct {
     bool  in_classic_options;
     int   fb_w;
     int   fb_h;
+    int   screen_columns; /* where the cursor can go */
     int   mouse_sens; /* 0..4 */
     void (*apply_3d_yaw)(CPU *c, int32_t delta);
     void (*apply_3d_pitch)(CPU *c, int32_t delta);

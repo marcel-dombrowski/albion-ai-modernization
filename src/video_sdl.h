@@ -28,6 +28,12 @@ bool video_3d_view(View3D *out);
 /* Whether the last mapped position was on a floating portrait of the 2D view */
 bool video_mouse_on_portrait(void);
 
+/* The width of the game's screen that is shown: less than g_fb_w while artwork is centred */
+int video_screen_columns(void);
+
+/* The column of the picture, which our own menus are drawn on, that shows the game's column gx */
+int video_picture_column(int gx);
+
 /* The 480x240 picture of the modern 2D view, made from the last rendered screen */
 const uint32_t *video_compose_2d_view(CPU *c, bool has_window);
 
