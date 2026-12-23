@@ -13,6 +13,7 @@
 #include "screen_layout.h"
 #include "modern_ui.h"
 #include "tts_engine.h"
+#include "vga.h"
 #include "video_sdl.h"
 #include "view3d_pick.h"
 #include "window3d_view.h"
@@ -337,20 +338,6 @@ static void clear_beside_360_artwork(CPU *c) {
     for (uint32_t y = 0; y < height; y++) memset(c->mem + pixels + y * width + 360u, 0, width - 360u);
 }
 
-/* The status line stays for 200 rounds of the game loop. The original's 360-wide Mode X waits for the
-   screen in every round (70 Hz), the 480-wide mode doesn't: its text was gone in a blink. */
-static bool on_status_line_tick(CPU *c) {
-    static uint32_t last_ms;
-    uint32_t now_ms = SDL_GetTicks();
-    if (now_ms - last_ms >= 14u) {
-        last_ms = now_ms;
-        return false;
-    }
-    c->r[REG_EAX] = 0u;
-    return_from_guest_fn(c);
-    return true;
-}
-
 static bool on_widescreen(CPU *c, uint32_t ip) {
     if (!g_cfg.widescreen) return false;
     screen_layout_on_ip(c, ip);
@@ -358,7 +345,10 @@ static bool on_widescreen(CPU *c, uint32_t ip) {
         return_from_guest_fn(c);
         return true;
     }
-    if (ip == HOOK_STATUS_LINE_TICK) return on_status_line_tick(c);
+    /* The original's 360-wide Mode X flips two pages here and waits for the screen (70 Hz). The
+       480-wide mode has one page and doesn't wait, but the game counts rounds of its loop to time
+       the status line, scrolling texts, numbers that count up and the like. */
+    if (ip == HOOK_FLIP_SCREEN) vga_wait_next_frame(c);
     if (ip == HOOK_OPEN_SCREEN) {
         c->r[REG_EDX] &= ~0x00010008u;
     }

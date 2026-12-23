@@ -198,7 +198,7 @@
 #define HOOK_OPTIONS_OPEN             0x00233DFDu
 #define HOOK_OPTIONS_CLOSE            0x00233E6Cu
 #define HOOK_DO_POPUP_MENU            0x002782C1u  /* EDX = y position */
-#define HOOK_STATUS_LINE_TICK         0x0022F385u  /* Counts down the time the status line stays */
+#define HOOK_FLIP_SCREEN              0x00287734u  /* Called in every round of the game loop */
 #define HOOK_OPEN_SCREEN              0x00286A74u  /* EDX = screen flags */
 
 /* Hooks: Dialogue text (TTS) */

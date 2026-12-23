@@ -88,6 +88,26 @@ void vga_reset(void) {
 
 uint16_t vga_video_mode(void) { return g_video_mode; }
 
+/* One frame of the 70 Hz VGA screen, scaled by the F5 game speed */
+static uint64_t frame_period_us(void) {
+    int speed = video_config()->game_speed;
+    return speed == 1 ? 9523u : (speed == 2 ? 7142u : 14285u);
+}
+
+void vga_wait_next_frame(CPU *c) {
+    static uint64_t last_frame;
+    if (video_config()->headless) return;
+    uint64_t period_us = frame_period_us();
+    for (;;) {
+        uint64_t now_us = monotonic_us();
+        if (!c->running || now_us / period_us != last_frame) break;
+        uint64_t left_us = period_us - now_us % period_us;
+        usleep((useconds_t)(left_us < 1000u ? left_us : 1000u));
+        cpu_periodic_poll(c);
+    }
+    last_frame = monotonic_us() / period_us;
+}
+
 void vga_latch_start(void) {
     g_latched_start = ((uint16_t)g_crtc[0x0C] << 8) | g_crtc[0x0D];
 }
@@ -204,7 +224,7 @@ uint8_t io_in8(CPU *c, uint16_t port) {
                 return 0x00u;
             }
             /* Authentic 70 Hz VGA Mode X vertical retrace (scaled cleanly by F5 game_speed) */
-            uint64_t period_us = (video_config()->game_speed == 1) ? 9523ull : ((video_config()->game_speed == 2) ? 7142ull : 14285ull);
+            uint64_t period_us = frame_period_us();
             uint64_t now_us = monotonic_us();
             uint64_t frame = now_us / period_us;
             uint64_t phase = now_us % period_us;
