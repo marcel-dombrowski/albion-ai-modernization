@@ -37,6 +37,7 @@
 #define G_AREA_STACK_INDEX            0x0033EEEAu
 #define G_AREA_STACK                  0x00379E8Cu  /* 8-byte entries: x, y, w, h (u16); a text window has two: frame, text */
 #define G_SLAB_HANDLE                 0x00347094u  /* Handle of the 360x240 stone background bitmap */
+#define G_SLAB_SURFACE                0x003470F4u
 
 /* Keyboard and mouse */
 #define G_KEY_STATE                   0x0033FF24u  /* One byte per DOS scancode */
@@ -169,6 +170,8 @@
 #define HOOK_MAP2D_TO_SCREEN          0x0026CF2Bu  /* ESI = scroll buffer, EAX = rows to show, EDI = x */
 #define HOOK_MAP2D_TO_SCREEN_END      0x0026CF50u  /* after that copy */
 #define HOOK_SURFACE_TO_SCREEN_CLIP   0x00287DB3u  /* EDX = right limit for the surface at [EBP-0x4C] */
+#define HOOK_WHOLE_SURFACE_TO_SCREEN  0x00287914u  /* the surface at [EBP-0x1C] fills the screen */
+#define HOOK_COPY_SURFACE             0x0029251Du  /* EAX, EBX, ECX = source, x, y; EDX = target; stack: w, h, x, y */
 #define HOOK_MAP2D_TO_BUFFER          0x0026D0AAu  /* EAX = scroll buffer, EDX = rows to copy, EBX = x */
 /* Places that use positions in the 2D map view as screen positions, or the reverse. They differ
    when a map narrower than the screen is shown in the middle. */

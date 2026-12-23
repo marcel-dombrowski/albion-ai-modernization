@@ -20,15 +20,20 @@
 #define SURF_BUF_H    0x38u
 #define SURF_CLIP_W   0x50u /* the copy to the screen also limits the screen position with this */
 
-/* Rows 191..239 of the map as the game last drew them. Row 191 is also on the screen, and tells
-   whether the screen shows this map picture already. */
+/* Rows 192..239 of the map. The game has two ways to show the map, and both reach the visible
+   screen later than the map is drawn, often a frame later:
+   - usually it copies the scroll buffer straight to the screen. These rows are copied then, too.
+   - before a window or a screen appears, it copies the map to its off-screen picture first. These
+     rows wait in g_offscreen until the game shows that whole picture.
+   So both parts of the view always come from the same game step. */
 typedef struct MapRows {
-    uint8_t px[HIDDEN_ROWS + 1][MAP2D_W];
+    bool    is_map; /* false: that picture is not the map, so its own rows 192..239 count */
+    uint8_t px[HIDDEN_ROWS][MAP2D_W];
 } MapRows;
 
-static MapRows g_next, g_shown;
-static bool    g_have_next;
-static int     g_next_age;
+static MapRows  g_shown, g_offscreen;
+static bool     g_tall_copy;          /* the direct copy being prepared shows all 240 rows */
+static uint32_t g_copy_x, g_copy_y;   /* where it starts in the scroll buffer */
 static uint16_t g_clip_w; /* the real SURF_CLIP_W during a copy to the screen */
 
 static bool want_tall_view(void) {
@@ -81,7 +86,8 @@ static bool on_map_update(CPU *c) {
     return true;
 }
 
-static void copy_hidden_rows(CPU *c) {
+/* Copy the rows below the panel's edge from the scroll buffer, for a view that starts at (x0, y0) */
+static void copy_hidden_rows(CPU *c, MapRows *to, uint32_t x0, uint32_t y0) {
     const uint32_t s = G_MAP2D_SURFACE;
     uint32_t bw = mem_r16(c, s + SURF_BUF_W), bh = mem_r16(c, s + SURF_BUF_H);
     uint32_t pixels = mem_handle_to_ptr(c, mem_r32(c, s + SURF_HANDLE));
@@ -89,24 +95,22 @@ static void copy_hidden_rows(CPU *c) {
     if (pixels == 0u || bw < w || bh < MAP2D_H) return;
     if (pixels >= c->mem_size || c->mem_size - pixels < bw * bh) return;
 
-    uint32_t x0 = mem_r16(c, s + SURF_START_X) % bw;
-    uint32_t y0 = mem_r16(c, s + SURF_START_Y);
+    x0 %= bw;
+    to->is_map = true;
     uint32_t first = (bw - x0 < w) ? bw - x0 : w;
-    memset(g_next.px, 0, sizeof(g_next.px));
-    for (uint32_t i = 0; i <= HIDDEN_ROWS; i++) {
-        const uint8_t *row = c->mem + pixels + ((y0 + MAP2D_PANEL_Y - 1u + i) % bh) * bw;
-        memcpy(g_next.px[i] + left, row + x0, first);
-        memcpy(g_next.px[i] + left + first, row, w - first);
+    memset(to->px, 0, sizeof(to->px));
+    for (uint32_t i = 0; i < HIDDEN_ROWS; i++) {
+        const uint8_t *row = c->mem + pixels + ((y0 + MAP2D_PANEL_Y + i) % bh) * bw;
+        memcpy(to->px[i] + left, row + x0, first);
+        memcpy(to->px[i] + left + first, row, w - first);
     }
-    g_have_next = true;
-    g_next_age = 0;
 }
 
-/* The game copies the map to the screen. Leave the panel's rows alone. */
-static void on_map_copy(CPU *c, int height_reg) {
-    if ((c->r[height_reg] & 0xFFFFu) <= MAP2D_CLASSIC_H) return;
-    copy_hidden_rows(c);
+/* The game copies the map. Leave the panel's rows alone. Returns whether there are hidden rows. */
+static bool limit_map_copy(CPU *c, int height_reg) {
+    if ((c->r[height_reg] & 0xFFFFu) <= MAP2D_CLASSIC_H) return false;
     c->r[height_reg] = MAP2D_CLASSIC_H;
+    return true;
 }
 
 typedef struct Rect { int x0, y0, x1, y1; } Rect;
@@ -164,7 +168,9 @@ bool map2d_on_ip(CPU *c, uint32_t ip) {
             return on_map_update(c);
         case HOOK_MAP2D_TO_SCREEN:
             if (c->r[REG_ESI] != G_MAP2D_SURFACE) break;
-            on_map_copy(c, REG_EAX);
+            g_tall_copy = limit_map_copy(c, REG_EAX);
+            g_copy_x = mem_r16(c, G_MAP2D_SURFACE + SURF_START_X);
+            g_copy_y = mem_r16(c, G_MAP2D_SURFACE + SURF_START_Y);
             c->r[REG_EDI] += (uint32_t)left;
             if (left > 0) {
                 clear_sides(c, vga_vesa_pixels(c), cursor_rect(c));
@@ -177,15 +183,29 @@ bool map2d_on_ip(CPU *c, uint32_t ip) {
             g_clip_w = 0u;
             break;
         case HOOK_SURFACE_TO_SCREEN_CLIP: {
-            uint32_t view = mem_r32(c, ebp - 0x4Cu);
-            if (mem_r32(c, view + 0x28u) == G_MAP2D_SURFACE + SURF_PIXELS) c->r[REG_EDX] += (uint32_t)left;
+            uint32_t surface = mem_r32(c, mem_r32(c, ebp - 0x4Cu) + 0x28u);
+            if (surface != G_MAP2D_SURFACE + SURF_PIXELS) break;
+            c->r[REG_EDX] += (uint32_t)left;
+            if (g_tall_copy) copy_hidden_rows(c, &g_shown, g_copy_x, g_copy_y);
             break;
         }
+        case HOOK_WHOLE_SURFACE_TO_SCREEN:
+            if (mem_r32(c, ebp - 0x1Cu) == G_SCREEN_SURFACE) g_shown = g_offscreen;
+            break;
         case HOOK_MAP2D_TO_BUFFER:
             if (c->r[REG_EAX] != G_MAP2D_SURFACE) break;
-            on_map_copy(c, REG_EDX);
+            if (limit_map_copy(c, REG_EDX)) {
+                copy_hidden_rows(c, &g_offscreen, mem_r16(c, G_MAP2D_SURFACE + SURF_START_X),
+                                 mem_r16(c, G_MAP2D_SURFACE + SURF_START_Y));
+            }
             c->r[REG_EBX] += (uint32_t)left;
             if (left > 0) clear_buffer_sides(c);
+            break;
+        case HOOK_COPY_SURFACE: /* a new screen starts with the stone background */
+            if (c->r[REG_EAX] == G_SLAB_SURFACE && c->r[REG_EDX] == G_SCREEN_SURFACE &&
+                mem_r16(c, c->r[REG_ESP] + 4u) == 360u && mem_r16(c, c->r[REG_ESP] + 8u) == 240u) {
+                g_offscreen.is_map = false;
+            }
             break;
         case HOOK_MAP2D_MOUSE_AREA:      c->r[REG_EBX] = (uint32_t)left; break;
         case HOOK_MAP2D_MOUSE_DIRECTION:
@@ -202,25 +222,13 @@ bool map2d_on_ip(CPU *c, uint32_t ip) {
     return false;
 }
 
-/* The copy to the visible screen comes a little later than the hook. Windows and the mouse can
-   cover part of row 191, so most of it is enough. */
-static bool screen_shows_next(const uint8_t *screen) {
-    const uint8_t *row = screen + (MAP2D_PANEL_Y - 1) * MAP2D_W;
-    int same = 0;
-    for (int x = 0; x < MAP2D_W; x++) same += (row[x] == g_next.px[0][x]);
-    return same >= MAP2D_W * 9 / 10;
-}
-
-void map2d_draw_hidden_rows(CPU *c, const uint8_t *screen, uint32_t *argb) {
-    (void)c;
-    if (g_have_next && (screen_shows_next(screen) || ++g_next_age > 2)) {
-        g_shown = g_next;
-        g_have_next = false;
-    }
+bool map2d_draw_hidden_rows(uint32_t *argb) {
+    if (!g_shown.is_map) return false;
     for (int y = 0; y < HIDDEN_ROWS; y++) {
         uint32_t *dst = argb + (MAP2D_PANEL_Y + y) * MAP2D_W;
-        for (int x = 0; x < MAP2D_W; x++) dst[x] = g_palette[g_shown.px[y + 1][x]];
+        for (int x = 0; x < MAP2D_W; x++) dst[x] = g_palette[g_shown.px[y][x]];
     }
+    return true;
 }
 
 void map2d_draw_cursor(CPU *c, uint32_t *argb, int out_w, int out_h, int mx, int my, int first_row) {

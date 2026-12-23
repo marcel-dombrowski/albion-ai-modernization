@@ -24,8 +24,9 @@ int map2d_view_height(CPU *c);
 /* Screen x where the map starts: 0, or more for maps narrower than the screen */
 int map2d_view_x(CPU *c);
 
-/* Put the map rows hidden behind the panel into rows 192.. of a 480x240 picture */
-void map2d_draw_hidden_rows(CPU *c, const uint8_t *screen, uint32_t *argb);
+/* Put the map rows hidden behind the panel into rows 192.. of a 480x240 picture. Returns false, and
+   changes nothing, while the screen shows another picture than the map. */
+bool map2d_draw_hidden_rows(uint32_t *argb);
 
 /* Draw the rows of the mouse cursor from first_row on into a w x h picture, with the cursor at (mx, my) */
 void map2d_draw_cursor(CPU *c, uint32_t *argb, int w, int h, int mx, int my, int first_row);

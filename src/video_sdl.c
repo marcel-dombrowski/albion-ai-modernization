@@ -457,8 +457,7 @@ static void render_floating_portraits(CPU *c, uint32_t *dst_buf, int buf_w, int 
 /* The 2D world as the player sees it: 480x240 of map, without the stone panel */
 const uint32_t *video_compose_2d_view(CPU *c, bool has_window) {
     memcpy(g_2d_full_buf, g_argb_buf, sizeof(g_2d_full_buf));
-    const uint8_t *screen = vga_vesa_pixels(c);
-    if (screen && map2d_view_height(c) == MAP2D_H) map2d_draw_hidden_rows(c, screen, g_2d_full_buf);
+    if (map2d_view_height(c) == MAP2D_H && !map2d_draw_hidden_rows(g_2d_full_buf)) return g_2d_full_buf;
     if (!has_window) {
         render_floating_portraits(c, g_2d_full_buf, MAP2D_W, MAP2D_H, &g_2d_port_x0);
         if (g_vcfg.minimap_2d) draw_2d_minimap(c, g_2d_full_buf, MAP2D_W, MAP2D_H);
