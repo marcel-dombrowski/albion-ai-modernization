@@ -1115,9 +1115,7 @@ void cpu_invoke_irq(CPU *c, uint8_t vec) {
         if (c->eip == IRQ_RET_SENTINEL) break;
         if (c->eip == IRQ_CHAIN_SENTINEL) {
             /* Chained to default BIOS ISR: execute IRETD */
-            c->eip = pop32(c);
-            c->cs = (uint16_t)pop32(c);
-            c->eflags = pop32(c);
+            cpu_iretd(c);
             if (c->eip == IRQ_RET_SENTINEL) break;
             continue;
         }

@@ -74,6 +74,7 @@ void     cpu_invoke_irq(CPU *c, uint8_t vec);
 void     cpu_invoke_far_cb(CPU *c, uint32_t addr, uint32_t eax, uint32_t ebx,
                            uint32_t ecx, uint32_t edx, uint32_t esi, uint32_t edi);
 void     x86_interp_step(CPU *c);
+void     cpu_report_interpreted(void); /* Lists on stderr what x86_interp_step ran */
 void     x86_fpu_exec(CPU *c, uint8_t op, uint8_t modrm, uint32_t ea);
 void     x86_string_op(CPU *c, uint8_t op, int opsize, int rep);
 
@@ -456,6 +457,127 @@ static inline uint32_t alu_op32(CPU *c, int op, uint32_t a, uint32_t b) {
         case 7: (void)alu_sub32(c, a, b, 0); return a;
     }
     return a;
+}
+
+/* Multiply and divide the accumulator, as F6/F7 /4../7 do. MUL and IMUL set CF and OF when the upper
+ * half matters and leave the other flags alone; DIV and IDIV leave all flags alone. The real CPU raises
+ * an exception for a division by zero or a quotient that doesn't fit. Here a division by zero changes
+ * nothing and a quotient that doesn't fit is cut off. */
+static inline void set_mul_overflow(CPU *c, bool overflow) {
+    c->eflags = (c->eflags & ~(FLAG_CF | FLAG_OF)) | (overflow ? (FLAG_CF | FLAG_OF) : 0u);
+}
+
+static inline void alu_mul8(CPU *c, uint8_t v) {
+    uint32_t p = (uint32_t)get_r8(c, 0) * v;
+    set_r16(c, REG_EAX, (uint16_t)p);
+    set_mul_overflow(c, (p >> 8) != 0);
+}
+
+static inline void alu_mul16(CPU *c, uint16_t v) {
+    uint32_t p = (uint32_t)get_r16(c, REG_EAX) * v;
+    set_r16(c, REG_EAX, (uint16_t)p);
+    set_r16(c, REG_EDX, (uint16_t)(p >> 16));
+    set_mul_overflow(c, (p >> 16) != 0);
+}
+
+static inline void alu_mul32(CPU *c, uint32_t v) {
+    uint64_t p = (uint64_t)c->r[REG_EAX] * v;
+    c->r[REG_EAX] = (uint32_t)p;
+    c->r[REG_EDX] = (uint32_t)(p >> 32);
+    set_mul_overflow(c, (p >> 32) != 0);
+}
+
+static inline void alu_imul8(CPU *c, uint8_t v) {
+    int32_t p = (int32_t)(int8_t)get_r8(c, 0) * (int8_t)v;
+    set_r16(c, REG_EAX, (uint16_t)p);
+    set_mul_overflow(c, p != (int8_t)p);
+}
+
+static inline void alu_imul16(CPU *c, uint16_t v) {
+    int32_t p = (int32_t)(int16_t)get_r16(c, REG_EAX) * (int16_t)v;
+    set_r16(c, REG_EAX, (uint16_t)p);
+    set_r16(c, REG_EDX, (uint16_t)((uint32_t)p >> 16));
+    set_mul_overflow(c, p != (int16_t)p);
+}
+
+static inline void alu_imul32(CPU *c, uint32_t v) {
+    int64_t p = (int64_t)(int32_t)c->r[REG_EAX] * (int32_t)v;
+    c->r[REG_EAX] = (uint32_t)p;
+    c->r[REG_EDX] = (uint32_t)((uint64_t)p >> 32);
+    set_mul_overflow(c, p != (int32_t)p);
+}
+
+static inline void alu_div8(CPU *c, uint8_t v) {
+    if (v == 0) return;
+    uint16_t num = get_r16(c, REG_EAX);
+    set_r8(c, 0, (uint8_t)(num / v));
+    set_r8(c, 4, (uint8_t)(num % v));
+}
+
+static inline void alu_div16(CPU *c, uint16_t v) {
+    if (v == 0) return;
+    uint32_t num = ((uint32_t)get_r16(c, REG_EDX) << 16) | get_r16(c, REG_EAX);
+    set_r16(c, REG_EAX, (uint16_t)(num / v));
+    set_r16(c, REG_EDX, (uint16_t)(num % v));
+}
+
+static inline void alu_div32(CPU *c, uint32_t v) {
+    if (v == 0) return;
+    uint64_t num = ((uint64_t)c->r[REG_EDX] << 32) | c->r[REG_EAX];
+    c->r[REG_EAX] = (uint32_t)(num / v);
+    c->r[REG_EDX] = (uint32_t)(num % v);
+}
+
+static inline void alu_idiv8(CPU *c, uint8_t v) {
+    if (v == 0) return;
+    int32_t num = (int16_t)get_r16(c, REG_EAX);
+    set_r8(c, 0, (uint8_t)(num / (int8_t)v));
+    set_r8(c, 4, (uint8_t)(num % (int8_t)v));
+}
+
+static inline void alu_idiv16(CPU *c, uint16_t v) {
+    if (v == 0) return;
+    /* In 64 bits, because the smallest number divided by -1 would crash the port */
+    int64_t num = (int32_t)(((uint32_t)get_r16(c, REG_EDX) << 16) | get_r16(c, REG_EAX));
+    set_r16(c, REG_EAX, (uint16_t)(num / (int16_t)v));
+    set_r16(c, REG_EDX, (uint16_t)(num % (int16_t)v));
+}
+
+static inline void alu_idiv32(CPU *c, uint32_t v) {
+    if (v == 0) return;
+    uint64_t num = ((uint64_t)c->r[REG_EDX] << 32) | c->r[REG_EAX];
+    if (v == 0xFFFFFFFFu) { /* The smallest number divided by -1 would crash the port */
+        c->r[REG_EAX] = (uint32_t)(0u - num);
+        c->r[REG_EDX] = 0;
+        return;
+    }
+    c->r[REG_EAX] = (uint32_t)((int64_t)num / (int32_t)v);
+    c->r[REG_EDX] = (uint32_t)((int64_t)num % (int32_t)v);
+}
+
+/* BT: CF is the chosen bit. BSF and BSR: the index of the lowest or highest set bit, or ZF and the old value */
+static inline void alu_bt(CPU *c, uint32_t v, uint32_t bit) {
+    c->eflags = (c->eflags & ~FLAG_CF) | (((v >> bit) & 1u) ? FLAG_CF : 0u);
+}
+
+static inline uint32_t alu_bsf(CPU *c, uint32_t v, uint32_t old) {
+    c->eflags = (c->eflags & ~FLAG_ZF) | (v ? 0u : FLAG_ZF);
+    return v ? (uint32_t)__builtin_ctz(v) : old;
+}
+
+static inline uint32_t alu_bsr(CPU *c, uint32_t v, uint32_t old) {
+    c->eflags = (c->eflags & ~FLAG_ZF) | (v ? 0u : FLAG_ZF);
+    return v ? 31u - (uint32_t)__builtin_clz(v) : old;
+}
+
+static inline void cpu_retf(CPU *c) {
+    c->eip = pop32(c);
+    c->cs = (uint16_t)pop32(c);
+}
+
+static inline void cpu_iretd(CPU *c) {
+    cpu_retf(c);
+    c->eflags = pop32(c);
 }
 
 /* Shift / rotate helpers declared in cpu.c for compactness & exactness */

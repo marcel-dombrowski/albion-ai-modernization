@@ -732,6 +732,36 @@ static void write_rm(CPU *c, uint8_t modrm, uint32_t ea, int sz, uint32_t v) {
     else mem_w32(c, ea, v);
 }
 
+/* What the interpreter had to run, by address, because the recompiler had not translated it */
+#define INTERP_SITES 64u
+static struct { uint32_t eip; uint8_t op; uint64_t count; } g_interp_sites[INTERP_SITES];
+static uint64_t g_interp_other; /* once the table is full */
+
+static void count_interpreted(uint32_t eip, uint8_t op) {
+    for (uint32_t n = 0; n < INTERP_SITES; n++) {
+        uint32_t i = (eip + n) % INTERP_SITES;
+        if (g_interp_sites[i].count == 0) {
+            g_interp_sites[i].eip = eip;
+            g_interp_sites[i].op = op;
+        }
+        if (g_interp_sites[i].eip == eip && g_interp_sites[i].op == op) {
+            g_interp_sites[i].count++;
+            return;
+        }
+    }
+    g_interp_other++;
+}
+
+void cpu_report_interpreted(void) {
+    for (uint32_t i = 0; i < INTERP_SITES; i++) {
+        if (g_interp_sites[i].count)
+            fprintf(stderr, "[INTERPRETED] 0x%06X opcode %02X: %llu times\n", g_interp_sites[i].eip,
+                    g_interp_sites[i].op, (unsigned long long)g_interp_sites[i].count);
+    }
+    if (g_interp_other)
+        fprintf(stderr, "[INTERPRETED] elsewhere: %llu times\n", (unsigned long long)g_interp_other);
+}
+
 void x86_interp_step(CPU *c) {
     uint32_t start_eip = c->eip;
     bool op16 = false;
@@ -751,6 +781,7 @@ void x86_interp_step(CPU *c) {
 
     int sz = op16 ? 2 : 4;
     c->fallback_count++;
+    count_interpreted(start_eip, op);
 
     /* ALU r/m, r and r, r/m and AL/EAX, imm (0x00..0x3D) */
     if (op < 0x40 && (op & 7) < 6) {
@@ -1091,18 +1122,9 @@ void x86_interp_step(CPU *c) {
             return;
         }
         case 0xC9: c->r[REG_ESP] = c->r[REG_EBP]; c->r[REG_EBP] = pop32(c); return;
-        case 0xCB: { /* RETF */
-            c->eip = pop32(c);
-            c->cs = (uint16_t)pop32(c);
-            return;
-        }
+        case 0xCB: cpu_retf(c); return;
         case 0xCD: cpu_int(c, fetch8(c)); return;
-        case 0xCF: { /* IRETD */
-            c->eip = pop32(c);
-            c->cs = (uint16_t)pop32(c);
-            c->eflags = pop32(c);
-            return;
-        }
+        case 0xCF: cpu_iretd(c); return;
         case 0xD7: set_r8(c, 0, mem_r8(c, c->r[REG_EBX] + get_r8(c, 0))); return;
         case 0xD8: case 0xD9: case 0xDA: case 0xDB:
         case 0xDC: case 0xDD: case 0xDE: case 0xDF: {
@@ -1145,37 +1167,10 @@ void x86_interp_step(CPU *c) {
                 case 0: case 1: (void)alu_logic8(c, v & fetch8(c)); break;
                 case 2: write_rm(c, m, ea, 1, (uint8_t)~v); break;
                 case 3: write_rm(c, m, ea, 1, alu_sub8(c, 0, v, 0)); break;
-                case 4: {
-                    uint16_t p = (uint16_t)get_r8(c, 0) * (uint16_t)v;
-                    set_r16(c, 0, p);
-                    bool ov = (p >> 8) != 0;
-                    c->eflags = (c->eflags & ~(FLAG_CF | FLAG_OF)) | (ov ? (FLAG_CF | FLAG_OF) : 0);
-                    break;
-                }
-                case 5: {
-                    int16_t p = (int16_t)(int8_t)get_r8(c, 0) * (int16_t)(int8_t)v;
-                    set_r16(c, 0, (uint16_t)p);
-                    bool ov = (p != (int8_t)p);
-                    c->eflags = (c->eflags & ~(FLAG_CF | FLAG_OF)) | (ov ? (FLAG_CF | FLAG_OF) : 0);
-                    break;
-                }
-                case 6: {
-                    if (v != 0) {
-                        uint16_t ax = get_r16(c, 0);
-                        set_r8(c, 0, (uint8_t)(ax / v));
-                        set_r8(c, 4, (uint8_t)(ax % v));
-                    }
-                    break;
-                }
-                case 7: {
-                    if (v != 0) {
-                        int16_t ax = (int16_t)get_r16(c, 0);
-                        int8_t sv = (int8_t)v;
-                        set_r8(c, 0, (uint8_t)(int8_t)(ax / sv));
-                        set_r8(c, 4, (uint8_t)(int8_t)(ax % sv));
-                    }
-                    break;
-                }
+                case 4: alu_mul8(c, v); break;
+                case 5: alu_imul8(c, v); break;
+                case 6: alu_div8(c, v); break;
+                case 7: alu_idiv8(c, v); break;
             }
             return;
         }
@@ -1193,60 +1188,10 @@ void x86_interp_step(CPU *c) {
                     if (sz == 2) write_rm(c, m, ea, 2, alu_sub16(c, 0, (uint16_t)v, 0));
                     else write_rm(c, m, ea, 4, alu_sub32(c, 0, v, 0));
                     break;
-                case 4:
-                    if (sz == 2) {
-                        uint32_t p = (uint32_t)get_r16(c, 0) * (uint32_t)(uint16_t)v;
-                        set_r16(c, 0, (uint16_t)p); set_r16(c, REG_EDX, (uint16_t)(p >> 16));
-                        bool ov = (p >> 16) != 0;
-                        c->eflags = (c->eflags & ~(FLAG_CF | FLAG_OF)) | (ov ? (FLAG_CF | FLAG_OF) : 0);
-                    } else {
-                        uint64_t p = (uint64_t)c->r[0] * (uint64_t)v;
-                        c->r[0] = (uint32_t)p; c->r[REG_EDX] = (uint32_t)(p >> 32);
-                        bool ov = (p >> 32) != 0;
-                        c->eflags = (c->eflags & ~(FLAG_CF | FLAG_OF)) | (ov ? (FLAG_CF | FLAG_OF) : 0);
-                    }
-                    break;
-                case 5:
-                    if (sz == 2) {
-                        int32_t p = (int32_t)(int16_t)get_r16(c, 0) * (int32_t)(int16_t)v;
-                        set_r16(c, 0, (uint16_t)p); set_r16(c, REG_EDX, (uint16_t)((uint32_t)p >> 16));
-                        bool ov = (p != (int16_t)p);
-                        c->eflags = (c->eflags & ~(FLAG_CF | FLAG_OF)) | (ov ? (FLAG_CF | FLAG_OF) : 0);
-                    } else {
-                        int64_t p = (int64_t)(int32_t)c->r[0] * (int64_t)(int32_t)v;
-                        c->r[0] = (uint32_t)p; c->r[REG_EDX] = (uint32_t)((uint64_t)p >> 32);
-                        bool ov = (p != (int32_t)p);
-                        c->eflags = (c->eflags & ~(FLAG_CF | FLAG_OF)) | (ov ? (FLAG_CF | FLAG_OF) : 0);
-                    }
-                    break;
-                case 6:
-                    if (v != 0) {
-                        if (sz == 2) {
-                            uint32_t num = ((uint32_t)get_r16(c, REG_EDX) << 16) | get_r16(c, 0);
-                            set_r16(c, 0, (uint16_t)(num / (uint16_t)v));
-                            set_r16(c, REG_EDX, (uint16_t)(num % (uint16_t)v));
-                        } else {
-                            uint64_t num = ((uint64_t)c->r[REG_EDX] << 32) | c->r[0];
-                            c->r[0] = (uint32_t)(num / v);
-                            c->r[REG_EDX] = (uint32_t)(num % v);
-                        }
-                    }
-                    break;
-                case 7:
-                    if (v != 0) {
-                        if (sz == 2) {
-                            int32_t num = (int32_t)(((uint32_t)get_r16(c, REG_EDX) << 16) | get_r16(c, 0));
-                            int16_t sv = (int16_t)v;
-                            set_r16(c, 0, (uint16_t)(int16_t)(num / sv));
-                            set_r16(c, REG_EDX, (uint16_t)(int16_t)(num % sv));
-                        } else {
-                            int64_t num = (int64_t)(((uint64_t)c->r[REG_EDX] << 32) | c->r[0]);
-                            int32_t sv = (int32_t)v;
-                            c->r[0] = (uint32_t)(int32_t)(num / sv);
-                            c->r[REG_EDX] = (uint32_t)(int32_t)(num % sv);
-                        }
-                    }
-                    break;
+                case 4: if (sz == 2) alu_mul16(c, (uint16_t)v); else alu_mul32(c, v); break;
+                case 5: if (sz == 2) alu_imul16(c, (uint16_t)v); else alu_imul32(c, v); break;
+                case 6: if (sz == 2) alu_div16(c, (uint16_t)v); else alu_div32(c, v); break;
+                case 7: if (sz == 2) alu_idiv16(c, (uint16_t)v); else alu_idiv32(c, v); break;
             }
             return;
         }
@@ -1359,7 +1304,7 @@ void x86_interp_step(CPU *c) {
                     uint32_t ea = ((m >> 6) != 3) ? decode_ea(c, m, addr16) : 0;
                     uint32_t bit = c->r[(m >> 3) & 7] & (sz == 2 ? 15u : 31u);
                     uint32_t v = read_rm(c, m, ea, sz);
-                    c->eflags = (c->eflags & ~FLAG_CF) | (((v >> bit) & 1u) ? FLAG_CF : 0);
+                    alu_bt(c, v, bit);
                     if (op2 == 0xAB) write_rm(c, m, ea, sz, v | (1u << bit));
                     else if (op2 == 0xB3) write_rm(c, m, ea, sz, v & ~(1u << bit));
                     else if (op2 == 0xBB) write_rm(c, m, ea, sz, v ^ (1u << bit));
@@ -1370,7 +1315,7 @@ void x86_interp_step(CPU *c) {
                     uint32_t ea = ((m >> 6) != 3) ? decode_ea(c, m, addr16) : 0;
                     uint32_t bit = fetch8(c) & (sz == 2 ? 15u : 31u);
                     uint32_t v = read_rm(c, m, ea, sz);
-                    c->eflags = (c->eflags & ~FLAG_CF) | (((v >> bit) & 1u) ? FLAG_CF : 0);
+                    alu_bt(c, v, bit);
                     int sub = (m >> 3) & 7;
                     if (sub == 5) write_rm(c, m, ea, sz, v | (1u << bit));
                     else if (sub == 6) write_rm(c, m, ea, sz, v & ~(1u << bit));
@@ -1381,14 +1326,10 @@ void x86_interp_step(CPU *c) {
                     uint8_t m = fetch8(c);
                     uint32_t ea = ((m >> 6) != 3) ? decode_ea(c, m, addr16) : 0;
                     uint32_t v = read_rm(c, m, ea, sz);
-                    if (v == 0) {
-                        c->eflags |= FLAG_ZF;
-                    } else {
-                        c->eflags &= ~FLAG_ZF;
-                        uint32_t idx = (op2 == 0xBC) ? (uint32_t)__builtin_ctz(v) : (uint32_t)(31 - __builtin_clz(v));
-                        if (sz == 2) set_r16(c, (m >> 3) & 7, (uint16_t)idx);
-                        else set_r32(c, (m >> 3) & 7, idx);
-                    }
+                    int reg = (m >> 3) & 7;
+                    uint32_t old = (sz == 2) ? get_r16(c, reg) : c->r[reg];
+                    uint32_t idx = (op2 == 0xBC) ? alu_bsf(c, v, old) : alu_bsr(c, v, old);
+                    if (sz == 2) set_r16(c, reg, (uint16_t)idx); else set_r32(c, reg, idx);
                     return;
                 }
                 default:

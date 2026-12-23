@@ -139,6 +139,8 @@ def boot(binary: Path, source: Path, work: Path, *args: str, starts: int = 1,
     for line in output.splitlines():
         if re.search(r"error has occurred|could not be|does not exist|please start", line, re.I):
             problems.append(line.strip())
+        elif line.startswith("[INTERPRETED]"):
+            problems.append(f"not recompiled: {line.removeprefix('[INTERPRETED] ')}")
     for error_log in game.rglob("ERROR.LOG"):
         text = error_log.read_text("latin-1").strip()
         if text:

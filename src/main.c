@@ -147,6 +147,7 @@ static void dump_code(const CPU *c, const char *path) {
 }
 
 int main(int argc, char **argv) {
+    atexit(cpu_report_interpreted); /* Also when the window is closed */
     const char *env_dir = getenv("ALBION_DATA_DIR");
     const char *data_dir = (env_dir && env_dir[0]) ? env_dir : ALBION_DEFAULT_DATA_DIR;
     char cmdline[128] = "";

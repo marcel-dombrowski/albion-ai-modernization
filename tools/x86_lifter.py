@@ -600,6 +600,10 @@ def decode_insn(rd: CodeReader, addr: int) -> Optional[DecodedInsn]:
         return mk(f"push32(c,c->r[5]);c->r[5]=c->r[4];c->r[4]-=0x{alloc:x}u;", pos + 3)
     if op == 0xC9:
         return mk("c->r[4]=c->r[5];c->r[5]=pop32(c);", pos)
+    if op == 0xCB:
+        return mk("cpu_retf(c);return;", pos, [], False)
+    if op == 0xCF:
+        return mk("cpu_iretd(c);return;", pos, [], False)
     if op == 0xCD:
         imm = rd.u8(pos)
         if imm is None: return None
@@ -710,8 +714,8 @@ def decode_insn(rd: CodeReader, addr: int) -> Optional[DecodedInsn]:
                 return mk(f"{{uint32_t _ea={ea};{mw}(c,_ea,{fn}(c,0,{mr}(c,_ea),0));}}", pos)
             rm = m & 7
             return mk(reg_write(rm, s, f"{fn}(c,0,{reg_read(rm,s)},0)"), pos)
-        # mul/imul/div/idiv: delegate via inline fallback for compactness & exactness
-        return mk(f"c->eip=0x{addr:x}u;x86_interp_step(c);", pos)
+        fn = ("alu_mul", "alu_imul", "alu_div", "alu_idiv")[sub - 4]
+        return mk(f"{fn}{s * 8}(c,{rm_read_expr(m,ea,s)});", pos)
 
     if op == 0xFE:
         res = decode_modrm(rd, pos, addr16)
@@ -816,7 +820,16 @@ def decode_insn(rd: CodeReader, addr: int) -> Optional[DecodedInsn]:
             if not res: return None
             m, ea, pos = res
             return mk(f"c->r[{(m>>3)&7}]=(uint32_t)(int32_t)(int16_t){rm_read_expr(m,ea,2)};", pos)
-        if op2 in (0xA3, 0xAB, 0xB3, 0xBB, 0xBC, 0xBD):
+        if op2 in (0xA3, 0xBC, 0xBD):
+            res = decode_modrm(rd, pos, addr16)
+            if not res: return None
+            m, ea, pos = res
+            reg = (m >> 3) & 7
+            if op2 == 0xA3:
+                return mk(f"alu_bt(c,{rm_read_expr(m,ea,sz)},c->r[{reg}]&{sz * 8 - 1}u);", pos)
+            fn = "alu_bsf" if op2 == 0xBC else "alu_bsr"
+            return mk(reg_write(reg, sz, f"{fn}(c,{rm_read_expr(m,ea,sz)},{reg_read(reg,sz)})"), pos)
+        if op2 in (0xAB, 0xB3, 0xBB):
             res = decode_modrm(rd, pos, addr16)
             if not res: return None
             return mk(f"c->eip=0x{addr:x}u;x86_interp_step(c);", res[2])
@@ -828,6 +841,15 @@ def decode_insn(rd: CodeReader, addr: int) -> Optional[DecodedInsn]:
         return None
 
     return None
+
+
+def find_int_stubs(rd: CodeReader) -> List[int]:
+    """The C library's int386 calls into a table of 256 `int n; ret`, 3 bytes each, at an address it computes"""
+    for base, _, data in rd.ranges:
+        start = data.find(bytes((0xCD, 0, 0xC3, 0xCD, 1, 0xC3)))
+        if start >= 0:
+            return [base + start + 3 * n for n in range(256)]
+    return []
 
 
 def load_hook_addrs() -> Set[int]:
@@ -851,7 +873,9 @@ def lift_main_exe(exe_path: str, out_dir: str):
         if rd.is_code_addr(tgt_addr):
             seeds.add(tgt_addr)
 
+    seeds.update(find_int_stubs(rd))
     insns: Dict[int, DecodedInsn] = {}
+
     q = deque(sorted(seeds))
     visited_seeds: Set[int] = set(seeds)
 
