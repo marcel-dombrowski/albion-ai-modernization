@@ -42,18 +42,6 @@ void query_albion_screen_state(CPU *c, uint16_t *out_screen_type,
     if (out_top_screen_level) *out_top_screen_level = top_scr_lvl;
 }
 
-bool is_left_anchored_360_screen(CPU *c) {
-    uint16_t scr_type = 0u, top_lvl = 0u;
-    query_albion_screen_state(c, &scr_type, NULL, &top_lvl);
-    if (scr_type == 3u || scr_type == 5u || scr_type == 6u || scr_type == 7u) {
-        return true;
-    }
-    if (scr_type == 0u && top_lvl >= 2u) {
-        return true; /* Camp / Rest modal SCREEN_MOD pushed above map */
-    }
-    return false;
-}
-
 bool is_in_2d_map_screen(CPU *c, bool *out_has_window_mod) {
     if (mem_r16(c, G_IS_3D_MAP) != 0u) return false; /* _3D_map */
     if (mem_r16(c, G_MAP_NR) == 0u) return false; /* Map_nr */
@@ -76,7 +64,15 @@ bool is_in_3d_map_screen(CPU *c, bool *out_has_window_mod) {
     if (hud_is_menu_open() || hud_is_classic_options_open()) return false;
     uint16_t scr_type = 0u;
     query_albion_screen_state(c, &scr_type, out_has_window_mod, NULL);
-    return scr_type == 2u || (scr_type == 0u && mem_r16(c, G_MODULE_STACK_INDEX) <= 1u);
+    return scr_type == 2u || (scr_type == 0u && mem_r16(c, G_MODULE_STACK_INDEX) == 0u);
+}
+
+bool is_in_3d_conversation(CPU *c) {
+    if (mem_r16(c, G_IS_3D_MAP) == 0u || mem_r16(c, G_VIEW3D_WIDTH) == 0u) return false;
+    if (hud_is_menu_open() || hud_is_classic_options_open()) return false;
+    uint16_t scr_type = 0u;
+    query_albion_screen_state(c, &scr_type, NULL, NULL);
+    return scr_type == 7u;
 }
 
 bool is_in_3d_explore(CPU *c) {

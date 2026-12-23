@@ -10,6 +10,7 @@
 #include "game_hooks.h"
 #include "game_state.h"
 #include "map2d_view.h"
+#include "screen_layout.h"
 #include "modern_ui.h"
 #include "tts_engine.h"
 #include "video_sdl.h"
@@ -336,18 +337,28 @@ static void clear_beside_360_artwork(CPU *c) {
     for (uint32_t y = 0; y < height; y++) memset(c->mem + pixels + y * width + 360u, 0, width - 360u);
 }
 
+/* The status line stays for 200 rounds of the game loop. The original's 360-wide Mode X waits for the
+   screen in every round (70 Hz), the 480-wide mode doesn't: its text was gone in a blink. */
+static bool on_status_line_tick(CPU *c) {
+    static uint32_t last_ms;
+    uint32_t now_ms = SDL_GetTicks();
+    if (now_ms - last_ms >= 14u) {
+        last_ms = now_ms;
+        return false;
+    }
+    c->r[REG_EAX] = 0u;
+    return_from_guest_fn(c);
+    return true;
+}
+
 static bool on_widescreen(CPU *c, uint32_t ip) {
     if (!g_cfg.widescreen) return false;
+    screen_layout_on_ip(c, ip);
     if (ip == HOOK_INIT_SCREEN_LAYOUT) {
-        /* 480x240 = 30 tiles wide at the original 8:9 CRT pixel aspect */
-        mem_w16(c, G_SCREEN_WIDTH, 480u);
-        mem_w16(c, G_SCREEN_HEIGHT, 240u);
-        mem_w16(c, G_PANEL_Y, 192u);
-        mem_w16(c, G_FORBIDDEN_X, 241u);
-        mem_w16(c, G_FORBIDDEN_Y, 195u);
         return_from_guest_fn(c);
         return true;
     }
+    if (ip == HOOK_STATUS_LINE_TICK) return on_status_line_tick(c);
     if (ip == HOOK_OPEN_SCREEN) {
         c->r[REG_EDX] &= ~0x00010008u;
     }
@@ -391,6 +402,10 @@ bool hooks_on_ip(CPU *c) {
             break;
         case HOOK_TEXT_WINDOW:
         case HOOK_TEXT_WINDOW_PORTRAIT: window3d_text_window_opens(c); break;
+        case HOOK_CONVERSATION_MAP_DRAWN: window3d_conversation_map_drawn(c); break;
+        case HOOK_CONVERSATION_DRAWN:     window3d_conversation_drawn(); break;
+        case HOOK_SHADE_RECT:             window3d_shade_rect(c); break;
+        case HOOK_MODULE_INIT:            window3d_module_opens(c); break;
         case HOOK_MAIN_LOOP:     return on_main_loop(c);
         case HOOK_VIEW3D_DRAW:   view3d_pick_begin(c); return false;
         case HOOK_VIEW3D_DRAWN:  return view3d_pick_end(c) || compare_3d_on_ip(c);

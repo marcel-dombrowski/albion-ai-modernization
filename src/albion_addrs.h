@@ -36,6 +36,8 @@
 #define G_SHADE_TEXT_WINDOW           0x0037D25Cu  /* Colour table: inside and shadow of a text window */
 #define G_AREA_STACK_INDEX            0x0033EEEAu
 #define G_AREA_STACK                  0x00379E8Cu  /* 8-byte entries: x, y, w, h (u16); a text window has two: frame, text */
+#define G_ROOT_AREA                   0x00379FDCu  /* x, y, w, h of the whole screen, also the first entry of G_AREA_STACK */
+#define G_MOUSE_LIMIT_X               0x0037D0E4u  /* The mouse stays left of this */
 #define G_SLAB_HANDLE                 0x00347094u  /* Handle of the 360x240 stone background bitmap */
 #define G_SLAB_SURFACE                0x003470F4u
 
@@ -58,6 +60,9 @@
 #define G_CLICK_X                     0x0037D0DAu
 #define G_MAP2D_AREA_ID               0x003479AEu
 #define G_PANEL_AREA_ID               0x003530E8u  /* mouse area of the panel; the portraits and buttons are inside */
+
+#define G_PORTRAITS_AREA_ID           0x003530ECu
+#define G_STATUS_AREA_ID              0x003530EEu  /* The line of text beside the portraits */
 
 /* Party and map */
 #define G_MAP_NR                      0x00353B32u  /* PARTY_DATA.Map_nr */
@@ -165,6 +170,9 @@
 #define HOOK_MAIN_LOOP                0x00210DE5u  /* In the outer game loop, a safe point to call into the game */
 #define HOOK_DUPLICATE_SYSTEM_TEXT    0x00243E9Du  /* Parsing SYSTEXTS, number already used. [EBP-0xC] = number */
 #define HOOK_INIT_SCREEN_LAYOUT       0x002112DCu
+#define HOOK_MODULE_INIT              0x00275687u  /* EAX = entry just pushed on the module stack */
+#define HOOK_MODULE_DRAW              0x0027574Du  /* Draws the top module */
+#define HOOK_MODULE_SCREEN_TYPE       0x002758CAu  /* AX = new screen type of the top module */
 #define HOOK_MAP2D_INIT               0x00213399u  /* The 2D map view size was just set */
 #define HOOK_MAP2D_UPDATE             0x00217D10u  /* Scrolls and redraws the 2D map */
 #define HOOK_MAP2D_TO_SCREEN          0x0026CF2Bu  /* ESI = scroll buffer, EAX = rows to show, EDI = x */
@@ -190,6 +198,7 @@
 #define HOOK_OPTIONS_OPEN             0x00233DFDu
 #define HOOK_OPTIONS_CLOSE            0x00233E6Cu
 #define HOOK_DO_POPUP_MENU            0x002782C1u  /* EDX = y position */
+#define HOOK_STATUS_LINE_TICK         0x0022F385u  /* Counts down the time the status line stays */
 #define HOOK_OPEN_SCREEN              0x00286A74u  /* EDX = screen flags */
 
 /* Hooks: Dialogue text (TTS) */
@@ -200,6 +209,9 @@
 #define HOOK_SCRIPT_TEXT_NPC          0x0026B481u
 #define HOOK_SCRIPT_TEXT_ACTIVE       0x0026B580u
 #define HOOK_TEXT_WINDOW              0x0027DC07u  /* EAX = text */
+#define HOOK_CONVERSATION_MAP_DRAWN   0x002469B8u  /* Drawing a conversation: only the map so far */
+#define HOOK_CONVERSATION_DRAWN       0x00246D82u  /* ... and now everything that stays on the screen */
+#define HOOK_SHADE_RECT               0x002705A9u  /* EAX = surface, EDX = x, EBX = y, ECX = w, stack: h, colour table */
 #define HOOK_TEXT_WINDOW_PORTRAIT     0x0027DE99u  /* EAX = text */
 #define HOOK_DISPLAY_TEXT_AND_WAIT    0x00295742u  /* EDX = text, EBX = wait flag */
 

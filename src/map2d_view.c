@@ -1,5 +1,6 @@
 /* The taller 2D map view, see map2d_view.h */
 #include "map2d_view.h"
+#include "screen_layout.h"
 #include "albion_addrs.h"
 #include "game_state.h"
 #include "modern_ui.h"
@@ -202,10 +203,7 @@ bool map2d_on_ip(CPU *c, uint32_t ip) {
             if (left > 0) clear_buffer_sides(c);
             break;
         case HOOK_COPY_SURFACE: /* a new screen starts with the stone background */
-            if (c->r[REG_EAX] == G_SLAB_SURFACE && c->r[REG_EDX] == G_SCREEN_SURFACE &&
-                mem_r16(c, c->r[REG_ESP] + 4u) == 360u && mem_r16(c, c->r[REG_ESP] + 8u) == 240u) {
-                g_offscreen.is_map = false;
-            }
+            if (screen_layout_new_background(c)) g_offscreen.is_map = false;
             break;
         case HOOK_MAP2D_MOUSE_AREA:      c->r[REG_EBX] = (uint32_t)left; break;
         case HOOK_MAP2D_MOUSE_DIRECTION:

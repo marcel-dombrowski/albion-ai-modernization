@@ -26,6 +26,19 @@ typedef struct {
 /* Call at HOOK_TEXT_WINDOW and HOOK_TEXT_WINDOW_PORTRAIT, before the game draws the text window */
 void window3d_text_window_opens(CPU *c);
 
+/*
+ * A conversation is a screen of its own over the map, with portraits, names and texts. It is taken out
+ * of the game's screen by comparing with what the game had there before it drew them: call these at
+ * the HOOK_* addresses of the same names, and window3d_module_opens at HOOK_MODULE_INIT.
+ */
+void window3d_module_opens(CPU *c);
+void window3d_conversation_map_drawn(CPU *c);
+void window3d_shade_rect(CPU *c);
+void window3d_conversation_drawn(void);
+
+/* Include the conversation in what window3d_compose shows. The windows then stay where the game has them. */
+void window3d_set_conversation(bool shown);
+
 /* Find the open windows. False if one of them cannot be taken out of the screen. A window that the game
    has not drawn yet is left out. */
 bool window3d_find(CPU *c);

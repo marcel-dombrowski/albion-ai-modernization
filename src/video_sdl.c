@@ -6,6 +6,7 @@
 #include "gamepad_sdl.h"
 #include "input_sdl.h"
 #include "map2d_view.h"
+#include "screen_layout.h"
 #include "modern_ui.h"
 #include "vga.h"
 #include "video_sdl.h"
@@ -34,8 +35,7 @@ static float         g_comfort_vig = 0.0f;
 static bool          g_in_3d_now = false;
 static bool          g_in_3d_explore = false;
 static bool          g_3d_fullscreen_view = false;
-static bool          g_ui_crop_360 = false;
-static uint32_t      g_ui_360_buf[360 * 240];
+static bool          g_artwork_shown = false; /* 360-column artwork in the middle, see screen_layout.h */
 static uint32_t      g_3d_full_buf[360 * 192];
 static int           g_3d_port_slots[6];
 static int           g_3d_port_count = 0;
@@ -275,8 +275,10 @@ static void fill_widescreen_margins(CPU *c, const uint8_t *src) {
     /* 2. Centered 360px screens (e.g. Main Menu / Title at X=60..419): if X=420..479 is >85% blank,
           fill only index-0 pixels from the pristine SLAB right pillar (X=300..359) so the live
           software mouse cursor on the left pillar is never mirrored onto the right pillar. */
-    bool narrow_map = map2d_view_x(c) > 0 && is_in_2d_map_screen(c, NULL);
-    if (!narrow_map && !is_left_anchored_360_screen(c)) {
+    uint16_t screen_type = 0u;
+    query_albion_screen_state(c, &screen_type, NULL, NULL);
+    bool on_2d_map = (screen_type == 1u || screen_type == 7u) && mem_r16(c, G_IS_3D_MAP) == 0u;
+    if (!on_2d_map) { /* a 2D map may be black there */
         int up_blank = 0, up_cnt = 0;
         for (int y = 8; y < 184; y += 8) {
             for (int x = 424; x < 478; x += 6) {
@@ -308,7 +310,9 @@ static void render_to_argb(CPU *c) {
     vga_render_argb(c, g_argb_buf);
 
     const uint8_t *vesa = vga_vesa_pixels(c);
-    if (vesa && g_fb_w == 480 && g_fb_h == 240) fill_widescreen_margins(c, vesa);
+    g_artwork_shown = vesa && g_fb_w == SCREEN_LAYOUT_W && g_fb_h == SCREEN_LAYOUT_H && screen_layout_is_artwork();
+    if (g_artwork_shown) screen_layout_center(c, g_argb_buf);
+    else if (vesa && g_fb_w == 480 && g_fb_h == 240) fill_widescreen_margins(c, vesa);
 }
 
 void video_dump_ppm(CPU *c, const char *path) {
@@ -324,10 +328,10 @@ void video_dump_ppm(CPU *c, const char *path) {
     fclose(fp);
     uint16_t scr_type = 0u;
     query_albion_screen_state(c, &scr_type, NULL, NULL);
-    fprintf(stderr, "[VIDEO] Dumped %dx%d frame (mode=0x%X, 3d=%u, mod=%u, scr=%u, crop360=%d, w3d=%u, cam=%u,%u) to %s\n",
+    fprintf(stderr, "[VIDEO] Dumped %dx%d frame (mode=0x%X, 3d=%u, mod=%u, scr=%u, artwork=%d, w3d=%u, cam=%u,%u) to %s\n",
             g_fb_w, g_fb_h, vga_video_mode(),
             mem_r16(c, G_IS_3D_MAP), mem_r16(c, G_MODULE_STACK_INDEX), scr_type,
-            is_left_anchored_360_screen(c) ? 1 : 0, mem_r16(c, G_VIEW3D_WIDTH),
+            g_artwork_shown ? 1 : 0, mem_r16(c, G_VIEW3D_WIDTH),
             mem_r32(c, G_CAM3D_X), mem_r32(c, G_CAM3D_484), path);
 }
 
@@ -488,7 +492,7 @@ bool video_3d_view(View3D *out) {
     return true;
 }
 
-/* The game's windows over our wide 3D view. A menu opens where the mouse is on our picture, which is not
+/* The game's windows over our native 3D view. A menu opens where the mouse is on our picture, which is not
    where the game's own screen has that position. */
 typedef struct {
     bool  set;
@@ -595,7 +599,14 @@ void video_present(CPU *c) {
     g_in_3d_now     = (is_3d_map != 0 && win3d_w > 0 && (cam_x != 0 || cam_y != 0));
     g_in_3d_explore = (g_in_3d_now && is_in_3d_explore(c));
 
-    if (g_in_3d_now && !g_classic_gfx) {
+    /* Only for the 3D view itself, not for the screens over it */
+    uint16_t screen_type = 0u;
+    query_albion_screen_state(c, &screen_type, NULL, NULL);
+    const bool conversation_3d = is_in_3d_conversation(c);
+    window3d_set_conversation(conversation_3d);
+    const bool show_3d = g_in_3d_now && screen_type == 2u && !g_artwork_shown;
+
+    if (show_3d && !g_classic_gfx) {
         vp.in_3d_mode   = true;
         vp.show_compass = g_vcfg.compass_3d;
         vp.yaw_norm     = (float)((cam_ang >> 16) & 0x3FFFu) / 16384.0f;
@@ -620,14 +631,11 @@ void video_present(CPU *c) {
         if (!g_in_3d_now) camera3d_reset_pitch();
     }
 
-    /* Reset per-frame UI crop state */
-    g_ui_crop_360 = false;
-
     /* Fullscreen Borderless 3D View: Native-Resolution Vulkan 3D Renderer (default) or Classic 360x192 */
     const int32_t pitch = camera3d_get_pitch();
     bool has_3d_win = false;
-    g_3d_window_view = (!g_classic_gfx && g_vcfg.wide_3d && g_vcfg.vulkan_3d && g_in_3d_now &&
-                        g_fb_w == 480 && g_fb_h == 240 && is_in_3d_map_screen(c, &has_3d_win) && has_3d_win &&
+    g_3d_window_view = (!g_classic_gfx && g_vcfg.vulkan_3d && g_in_3d_now &&
+                        g_fb_w == 480 && g_fb_h == 240 && (conversation_3d || (is_in_3d_map_screen(c, &has_3d_win) && has_3d_win)) &&
                         window3d_find(c));
     if (g_3d_window_view) {
         if (present_native_3d(c, win_w, win_h, true, &vp)) {
@@ -705,27 +713,6 @@ void video_present(CPU *c) {
         return;
     }
 
-    /* Left-anchored 360x240 modal UI screens (Inventory, Character, Dialogs, Combat, Camp)
-       render strictly into [0..359, 0..239] even when the VGA Mode X buffer is 480x240.
-       Preserve full 480x240 for widescreen/centered-pillar screens (Title/Main Menu, Riddlemouth,
-       Automap, Classic 3D, Classic 2D) and crop only left-anchored modal screens to 360x240 4:3. */
-    g_ui_crop_360 = (g_fb_w == 480 && g_fb_h == 240 && is_left_anchored_360_screen(c));
-
-    if (g_ui_crop_360) {
-        for (int y = 0; y < 240; y++) {
-            memcpy(g_ui_360_buf + y * 360, g_argb_buf + y * 480, 360 * sizeof(uint32_t));
-        }
-        compute_dst_rect_for(win_w, win_h, 360, 240);
-        if (!g_vcfg.headless) {
-            hud_render(g_ui_360_buf, 360, 240, &g_vcfg, SDL_GetTicks());
-        }
-        vk_renderer_present_2d(g_ui_360_buf, 360, 240,
-                               g_dst_rect.x, g_dst_rect.y, g_dst_rect.w, g_dst_rect.h,
-                               eff_filter, &vp);
-        g_last_present_ms = SDL_GetTicks();
-        return;
-    }
-
     if (!g_classic_gfx && !g_in_3d_now && g_vcfg.minimap_2d && on_2d_map && !has_2d_win &&
         !hud_is_menu_open() && !hud_is_classic_options_open()) {
         draw_2d_minimap(c, g_argb_buf, g_fb_w, g_fb_h);
@@ -775,13 +762,14 @@ bool video_game_to_window(int gx, int gy, int *mx, int *my) {
         x = g_window_place.ox + x * g_window_place.sx;
         y = g_window_place.oy + y * g_window_place.sy;
     } else {
-        float w = g_ui_crop_360 ? 360.0f : (float)g_fb_w, h = g_ui_crop_360 ? 240.0f : (float)g_fb_h;
+        float w = (float)g_fb_w, h = (float)g_fb_h;
         float zoom = 1.0f;
         if (g_2d_fullscreen_view) {
             w = (float)MAP2D_W;
             h = (float)MAP2D_H;
             zoom = g_zoom_2d;
         }
+        if (g_artwork_shown) x += SCREEN_ARTWORK_X;
         x = (float)g_dst_rect.x + ((x / w - 0.5f) * zoom + 0.5f) * (float)g_dst_rect.w;
         y = (float)g_dst_rect.y + ((y / h - 0.5f) * zoom + 0.5f) * (float)g_dst_rect.h;
     }
@@ -864,12 +852,9 @@ void video_window_to_game(int mx, int my, int *out_gx, int *out_gy) {
     } else if (g_dst_rect.w > 0 && g_dst_rect.h > 0) {
         float fx = 0.5f, fy = 0.5f;
         window_to_picture(mx, my, &fx, &fy);
-        gx = (int)floorf(fx * (float)(g_ui_crop_360 ? 360 : g_fb_w));
-        gy = (int)floorf(fy * (float)(g_ui_crop_360 ? 240 : g_fb_h));
-        if (g_ui_crop_360) {
-            if (gx >= 360) gx = 359;
-            if (gy >= 240) gy = 239;
-        }
+        gx = (int)floorf(fx * (float)g_fb_w);
+        gy = (int)floorf(fy * (float)g_fb_h);
+        if (g_artwork_shown) gx = clamp_int(gx - SCREEN_ARTWORK_X, 0, SCREEN_ARTWORK_W - 1);
     }
     *out_gx = gx;
     *out_gy = gy;

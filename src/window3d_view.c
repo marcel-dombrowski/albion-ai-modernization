@@ -32,6 +32,16 @@ static uint16_t   g_text_level = 0;                     /* Module level of the t
 static uint16_t   g_text_area = 0;                      /* Its entry on the area stack; the text itself comes above it */
 static uint8_t    g_text_behind[SCREEN_W * SCREEN_H];   /* The screen before it was drawn */
 
+/* A conversation: the screen before it was drawn, and what darkens or lightens parts of that */
+#define CONVERSATION_H 192 /* the stone panel below is not part of it */
+#define MAX_SHADES     64
+typedef struct { int x, y, w, h; uint32_t table; } ShadeRect;
+static uint8_t    g_conv_behind[SCREEN_W * CONVERSATION_H];
+static ShadeRect  g_conv_shades[MAX_SHADES];
+static int        g_conv_shade_count = 0;
+static enum { CONV_NONE, CONV_DRAWING, CONV_DRAWN } g_conv_state = CONV_NONE;
+static bool       g_conv_shown = false;
+
 static const uint8_t *screen_pixels(CPU *c) {
     uint32_t px = mem_r32(c, G_SCREEN_SURFACE + 10u);
     if (mem_r16(c, G_SCREEN_SURFACE + 4u) != SCREEN_W || mem_r16(c, G_SCREEN_SURFACE + 6u) != SCREEN_H) return NULL;
@@ -47,6 +57,34 @@ void window3d_text_window_opens(CPU *c) {
     g_text_level = (uint16_t)(mem_r16(c, G_MODULE_STACK_INDEX) + 1u);
     g_text_area = (uint16_t)(mem_r16(c, G_AREA_STACK_INDEX) + 1u);
 }
+
+void window3d_module_opens(CPU *c) {
+    if (mem_r16(c, c->r[REG_EAX] + 4u) == 7u) g_conv_state = CONV_NONE; /* the old one is not on the screen */
+}
+
+void window3d_conversation_map_drawn(CPU *c) {
+    const uint8_t *screen = screen_pixels(c);
+    g_conv_state = CONV_NONE;
+    if (!screen) return;
+    memcpy(g_conv_behind, screen, sizeof(g_conv_behind));
+    g_conv_shade_count = 0;
+    g_conv_state = CONV_DRAWING;
+}
+
+void window3d_shade_rect(CPU *c) {
+    if (g_conv_state != CONV_DRAWING || c->r[REG_EAX] != G_SCREEN_SURFACE || g_conv_shade_count == MAX_SHADES) return;
+    uint32_t sp = c->r[REG_ESP], table = mem_r32(c, sp + 8u);
+    if (table >= c->mem_size - 256u) return;
+    g_conv_shades[g_conv_shade_count++] = (ShadeRect){
+        (int16_t)c->r[REG_EDX], (int16_t)c->r[REG_EBX], (int16_t)c->r[REG_ECX], (int16_t)mem_r32(c, sp + 4u), table
+    };
+}
+
+void window3d_conversation_drawn(void) {
+    if (g_conv_state == CONV_DRAWING) g_conv_state = CONV_DRAWN;
+}
+
+void window3d_set_conversation(bool shown) { g_conv_shown = shown; }
 
 static bool is_on_screen(const GameWindow *win) {
     return win->w >= 2 * CORNER && win->h >= 2 * CORNER && win->x >= 0 && win->y >= 0 &&
@@ -86,8 +124,13 @@ bool window3d_find(CPU *c) {
     if (depth >= MAX_WINDOWS || !screen_pixels(c)) return false;
 
     /* Every window has its own module, and with it its own tree of mouse areas */
-    uint16_t trees = mem_r16(c, G_AREA_TREE_INDEX), tree = 0;
-    for (uint16_t level = 1; level <= depth; level++) {
+    uint16_t trees = mem_r16(c, G_AREA_TREE_INDEX), tree = 0, first = 1;
+    if (g_conv_shown) { /* the conversation has its own tree too */
+        query_albion_screen_state(c, NULL, NULL, &first);
+        first++;
+        tree = 1;
+    }
+    for (uint16_t level = first; level <= depth; level++) {
         uint32_t module = G_MODULE_STACK + level * 30u;
         if (mem_r8(c, module + 2u) != 1u) continue;
         if (mem_r32(c, module + 10u) != G_WINDOW_MODULE_FN || ++tree > trees) return false;
@@ -105,9 +148,10 @@ bool window3d_find(CPU *c) {
     return tree == trees;
 }
 
-bool window3d_is_menu(void) { return g_win_count > 0 && g_win[0].menu; }
+bool window3d_is_menu(void) { return !g_conv_shown && g_win_count > 0 && g_win[0].menu; }
 
 void window3d_keep_inside(WindowPlace *p, int out_w, int out_h) {
+    if (g_conv_shown) return;
     /* The window on top comes last, so it has the last word */
     for (int i = 0; i < g_win_count; i++) {
         const GameWindow *win = &g_win[i];
@@ -197,6 +241,49 @@ static uint32_t blend_under(uint32_t top, uint32_t below) {
     return argb;
 }
 
+/* The conversation without the map behind it, in the pixels of the game's screen */
+static const uint32_t *take_out_conversation(CPU *c, const uint8_t *screen) {
+    static uint8_t  expected[SCREEN_W * CONVERSATION_H]; /* the map behind it, shaded like the game did */
+    static uint32_t shade[SCREEN_W * CONVERSATION_H], out[SCREEN_W * CONVERSATION_H];
+    static bool     drawn[SCREEN_W * CONVERSATION_H];
+    memcpy(expected, g_conv_behind, sizeof(expected));
+    memset(shade, 0, sizeof(shade));
+    for (int i = 0; i < g_conv_shade_count; i++) {
+        const ShadeRect *r = &g_conv_shades[i];
+        const uint32_t argb = shade_as_argb(c, r->table);
+        for (int y = r->y < 0 ? 0 : r->y; y < r->y + r->h && y < CONVERSATION_H; y++) {
+            for (int x = r->x < 0 ? 0 : r->x; x < r->x + r->w && x < SCREEN_W; x++) {
+                int at = y * SCREEN_W + x;
+                expected[at] = mem_r8(c, r->table + expected[at]);
+                shade[at] = blend_under(argb, shade[at]);
+            }
+        }
+    }
+
+    const uint32_t shadow_stone = shade_as_argb(c, G_SHADE_WINDOW), shadow_text = shade_as_argb(c, G_SHADE_TEXT_WINDOW);
+    for (int at = 0; at < SCREEN_W * CONVERSATION_H; at++) {
+        uint8_t px = screen[at], map = expected[at];
+        drawn[at] = false;
+        if (px == map) out[at] = shade[at];
+        else if (px == mem_r8(c, G_SHADE_WINDOW + map)) out[at] = blend_under(shadow_stone, shade[at]);
+        else if (px == mem_r8(c, G_SHADE_TEXT_WINDOW + map)) out[at] = blend_under(shadow_text, shade[at]);
+        else drawn[at] = true;
+        if (drawn[at]) out[at] = g_palette[px];
+    }
+    /* A drawn pixel can have the colour of the map by chance: it is one if most pixels around it are */
+    for (int y = 1; y < CONVERSATION_H - 1; y++) {
+        for (int x = 1; x < SCREEN_W - 1; x++) {
+            int at = y * SCREEN_W + x, around = 0;
+            if (drawn[at]) continue;
+            for (int dy = -SCREEN_W; dy <= SCREEN_W; dy += SCREEN_W) {
+                for (int dx = -1; dx <= 1; dx++) around += drawn[at + dy + dx];
+            }
+            if (around >= 5) out[at] = g_palette[screen[at]];
+        }
+    }
+    return out;
+}
+
 bool window3d_compose(CPU *c, const WindowPlace *p, int out_w, int out_h, int cursor_x, int cursor_y,
                       WindowLayer *out) {
     static uint32_t *layer = NULL;
@@ -233,6 +320,17 @@ bool window3d_compose(CPU *c, const WindowPlace *p, int out_w, int out_h, int cu
             /* Take the window away, for the one below it */
             if (win->text) memcpy(row, g_text_behind + (win->y + y) * SCREEN_W + win->x, (size_t)win->w);
             else memcpy(row, c->mem + win->behind + (uint32_t)(y * win->w), (size_t)win->w);
+        }
+    }
+    if (g_conv_shown && g_conv_state == CONV_DRAWN) {
+        const uint32_t *conversation = take_out_conversation(c, screen);
+        for (int y = 0; y < CONVERSATION_H; y++) {
+            for (int x = 0; x < SCREEN_W; x++) {
+                int lx = x - x0, ly = y - y0;
+                if (lx < 0 || ly < 0 || lx >= w || ly >= h) continue;
+                uint32_t *dst = &layer[ly * w + lx];
+                *dst = blend_under(*dst, conversation[y * SCREEN_W + x]);
+            }
         }
     }
     map2d_draw_cursor(c, layer, w, h, cursor_x - x0, cursor_y - y0, 0);

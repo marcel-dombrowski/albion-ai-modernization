@@ -12,10 +12,9 @@ uint32_t mem_handle_to_ptr(CPU *c, uint32_t handle);
 void query_albion_screen_state(CPU *c, uint16_t *out_screen_type,
                                bool *out_has_window_mod, uint16_t *out_top_screen_level);
 
-/* True for screens drawn into the left 360 pixels only (inventory, dialogs, combat, camp) */
-bool is_left_anchored_360_screen(CPU *c);
 bool is_in_2d_map_screen(CPU *c, bool *out_has_window_mod);
 bool is_in_3d_map_screen(CPU *c, bool *out_has_window_mod);
+bool is_in_3d_conversation(CPU *c);
 
 /* Walking around with no window or menu open */
 bool is_in_2d_explore(CPU *c);
