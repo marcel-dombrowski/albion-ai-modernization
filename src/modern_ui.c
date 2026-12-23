@@ -2,6 +2,7 @@
 #include "audio_sdl.h"
 #include "tts_engine.h"
 #include "gamepad_sdl.h"
+#include "video_sdl.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -692,7 +693,7 @@ void hud_render(uint32_t *argb, int w, int h, const VideoConfig *cfg, uint32_t n
         int bw = len * 6 + 14;
         int bh = 15;
         int x0 = (w - bw) / 2;
-        int y0 = show_tabs ? 17 : 6;
+        int y0 = show_tabs ? 17 : video_first_visible_row() + 6;
         draw_box(argb, w, h, x0, y0, bw, bh, 0xFF0E1218, 210, 0xFFD8B048);
         draw_text(argb, w, h, x0 + 7, y0 + 4, g_toast_msg, 0xFFFFF4D0);
     }

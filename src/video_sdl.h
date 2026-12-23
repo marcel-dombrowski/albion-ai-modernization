@@ -40,6 +40,10 @@ const uint32_t *video_compose_2d_view(CPU *c, bool has_window);
 void video_toggle_classic_gfx(void);
 void video_toggle_fullscreen(void);
 void video_zoom_2d(int direction);
+
+/* The first row of the picture that is on the screen: zooming the 2D map cuts off its edges */
+int video_first_visible_row(void);
+
 void video_save_screenshot(void);
 
 #endif /* ALBION_VIDEO_SDL_H */

@@ -878,6 +878,11 @@ void video_toggle_fullscreen(void) {
     hud_show_toast(g_vcfg.fullscreen ? "FULLSCREEN: ON" : "FULLSCREEN: OFF");
 }
 
+int video_first_visible_row(void) {
+    if (!g_2d_fullscreen_view) return 0;
+    return (int)ceilf((float)MAP2D_H * (0.5f - 0.5f / g_zoom_2d));
+}
+
 /* 2D map camera zoom (1.0x .. 1.8x) */
 void video_zoom_2d(int direction) {
     g_zoom_2d += (direction > 0) ? 0.2f : -0.2f;
