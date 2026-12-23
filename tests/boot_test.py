@@ -7,6 +7,7 @@ The game folder itself is never written to: every check runs on its own temporar
 Only one copy of the game runs at a time, and none is left running when the test ends.
 """
 import argparse
+import collections
 import contextlib
 import fcntl
 import os
@@ -100,6 +101,21 @@ def check_quicksave(game: Path, output: str, start: tuple[int, int, int]) -> lis
     return problems
 
 
+def check_inventory(output: str, frame: Path) -> list[str]:
+    """--screen-test fills the columns beside the 360-column artwork with one colour and opens the inventory.
+    The last frame must show it centred, with the stone background at both sides and nothing left over."""
+    if not re.search(r"Dumped 480x240 frame .*scr=4, artwork=1", output):
+        return ["the inventory is not open or not centred"]
+    pixels = frame.read_bytes().split(b"\n", 3)[3]
+    problems = []
+    for side, first in (("left", 0), ("right", 420)):
+        colours = collections.Counter(pixels[(y * 480 + x) * 3:(y * 480 + x) * 3 + 3]
+                                      for y in range(240) for x in range(first, first + 60))
+        if colours.most_common(1)[0][1] > 60 * 240 // 2:
+            problems.append(f"the {side} side of the inventory is not the stone background")
+    return problems
+
+
 def boot(binary: Path, source: Path, work: Path, *args: str, starts: int = 1,
          saved_place: tuple[int, int, int] | None = None) -> list[str]:
     """Run the game and check that it kept running and drew a picture. Returns the problems."""
@@ -132,6 +148,8 @@ def boot(binary: Path, source: Path, work: Path, *args: str, starts: int = 1,
         problems.append(f"{stops} of {starts} starts kept running until the poll limit")
     if saved_place:
         problems += check_quicksave(game, output, saved_place)
+    if "--screen-test" in args and frame.exists():
+        problems += check_inventory(output, frame)
     if not frame.exists():
         problems.append("no frame was written")
     elif count_colours(frame) < 16:
@@ -184,6 +202,9 @@ def main() -> int:
         "2D map 300": (["--map", "300", "--max-polls", "1500"], 1),
         "3D map 110": (["--3d-test", "--max-polls", "2000", "--dump-code", "code.bin"], 1),
     }
+    for number in (300, 110):
+        boots[f"inventory centred, on map {number}"] = (["--map", str(number), "--screen-test",
+                                                         "--max-polls", "4000"], 1)
     for name, (start_map, x, y) in saves.items():
         boots[name] = (["--map", str(start_map), "--x", str(x), "--y", str(y), "--save-test",
                         "--max-polls", "6000"], 1)

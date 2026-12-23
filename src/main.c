@@ -177,7 +177,7 @@ int main(int argc, char **argv) {
     uint64_t max_steps = 0;
     uint16_t start_map = 0, start_x = 45, start_y = 40;
     int      restarts = 0;
-    bool     save_test = false;
+    bool     save_test = false, screen_test = false;
     const char *dump_code_path = NULL;
 
     /* Load persisted user preferences first; CLI flags override them */
@@ -242,6 +242,8 @@ int main(int argc, char **argv) {
             max_steps = strtoull(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--save-test") == 0) {
             save_test = true;
+        } else if (strcmp(argv[i], "--screen-test") == 0) {
+            screen_test = true;
         } else if (strcmp(argv[i], "--restarts") == 0 && i + 1 < argc) {
             restarts = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--dump-code") == 0 && i + 1 < argc) {
@@ -276,6 +278,7 @@ int main(int argc, char **argv) {
             .widescreen = vcfg.widescreen,
             .headless = vcfg.headless,
             .save_test = save_test,
+            .screen_test = screen_test,
             .start_map = start_map,
             .start_x = start_x,
             .start_y = start_y,

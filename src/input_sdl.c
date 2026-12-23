@@ -3,6 +3,7 @@
 #include "albion_addrs.h"
 #include "audio_sdl.h"
 #include "dos.h"
+#include "game_hooks.h"
 #include "game_state.h"
 #include "gamepad_sdl.h"
 #include "input_sdl.h"
@@ -573,6 +574,10 @@ void video_poll_events(CPU *c) {
     if (!c->running) return;
     const VideoConfig *cfg = video_config();
     if (cfg->headless) {
+        if (hooks_test_wants_inventory()) {
+            pad_send_key(c, 0x3Bu, 0, true); /* F1 */
+            pad_send_key(c, 0x3Bu, 0, false);
+        }
         video_present(c);
         return;
     }

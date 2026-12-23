@@ -25,6 +25,7 @@
 #define QUICKSAVE_SLOT 99u
 #define AUTOSAVE_SLOT  98u
 #define AUTOSAVE_RETRY_MS 60000u
+#define SCREEN_TEST_COLOUR 0xE7 /* a palette index, for --screen-test */
 
 /* Unused guest memory for strings passed to the game */
 #define GUEST_SCRATCH_STR 0x003D8000u
@@ -185,6 +186,29 @@ static void run_save_test(void) {
     if (g_save.test_passes == 200u) hud_request_quickload();
 }
 
+/* --screen-test: put a colour beside column 360, as an earlier picture may have left there, and open the
+   inventory. Nothing of it may be visible then. */
+static bool g_open_inventory = false;
+
+static void run_screen_test(CPU *c) {
+    static uint32_t passes;
+    uint8_t *shown = vga_vesa_pixels(c);
+    uint32_t pixels = mem_r32(c, G_SCREEN_SURFACE + 10u);
+    if (++passes != 200u || !shown || pixels == 0u || pixels >= c->mem_size - SCREEN_LAYOUT_W * SCREEN_LAYOUT_H) return;
+    for (int y = 0; y < SCREEN_LAYOUT_H; y++) {
+        const int beside = y * SCREEN_LAYOUT_W + SCREEN_ARTWORK_W;
+        memset(shown + beside, SCREEN_TEST_COLOUR, SCREEN_LAYOUT_W - SCREEN_ARTWORK_W);
+        memset(c->mem + pixels + beside, SCREEN_TEST_COLOUR, SCREEN_LAYOUT_W - SCREEN_ARTWORK_W);
+    }
+    g_open_inventory = true;
+}
+
+bool hooks_test_wants_inventory(void) {
+    bool open = g_open_inventory;
+    g_open_inventory = false;
+    return open;
+}
+
 /* Reached once per pass of the outer loop. An autosave that is due waits here for a safe moment. */
 static bool on_save_and_load(CPU *c, uint32_t now_ms) {
     if (g_save.running_slot != 0) finish_save_game(c, now_ms);
@@ -193,6 +217,7 @@ static bool on_save_and_load(CPU *c, uint32_t now_ms) {
         g_save.last_ms = now_ms;
     }
     if (g_cfg.save_test) run_save_test();
+    if (g_cfg.screen_test) run_screen_test(c);
 
     bool save = hud_consume_quicksave();
     bool load = hud_consume_quickload();
