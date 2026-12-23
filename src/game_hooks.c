@@ -338,6 +338,16 @@ static void clear_beside_360_artwork(CPU *c) {
     for (uint32_t y = 0; y < height; y++) memset(c->mem + pixels + y * width + 360u, 0, width - 360u);
 }
 
+/* While the player picks a target ("Attack whom?"), an overlay is on top of the module stack, and the
+   clock of the fight only runs in the top module. The original starts the round all the same and then
+   waits forever for the first animation to end. */
+static bool on_fight_start_round(CPU *c) {
+    uint32_t top = G_MODULE_STACK + mem_r16(c, G_MODULE_STACK_INDEX) * 30u;
+    if (mem_r16(c, top + 2u) != 2u) return false;
+    return_from_guest_fn(c);
+    return true;
+}
+
 static bool on_widescreen(CPU *c, uint32_t ip) {
     if (!g_cfg.widescreen) return false;
     screen_layout_on_ip(c, ip);
@@ -396,6 +406,7 @@ bool hooks_on_ip(CPU *c) {
         case HOOK_CONVERSATION_DRAWN:     window3d_conversation_drawn(); break;
         case HOOK_SHADE_RECT:             window3d_shade_rect(c); break;
         case HOOK_MODULE_INIT:            window3d_module_opens(c); break;
+        case HOOK_FIGHT_START_ROUND: return on_fight_start_round(c);
         case HOOK_MAIN_LOOP:     return on_main_loop(c);
         case HOOK_VIEW3D_DRAW:   view3d_pick_begin(c); return false;
         case HOOK_VIEW3D_DRAWN:  return view3d_pick_end(c) || compare_3d_on_ip(c);
