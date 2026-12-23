@@ -4,16 +4,20 @@
 Usage: python3 tests/boot_test.py /path/to/Albion [--binary build/albion-linux]
 
 The game folder itself is never written to: every check runs on its own temporary copy.
+Only one copy of the game runs at a time, and none is left running when the test ends.
 """
 import argparse
+import contextlib
+import fcntl
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -26,6 +30,34 @@ LINK_ABOVE_BYTES = 50_000_000  # link the CD image, copy everything the game may
 TIMEOUT_S = 300
 SAVED_PLACE = 0x16  # where map, x and y stand in a save file, after the name
 DATA_IN_CODE = {0x29159D}  # a variable the recompiler also lifts as an instruction, never executed
+
+
+@contextlib.contextmanager
+def running_game(cmd: list[str], work: Path, env: dict, log: Path):
+    """Start the game. Afterwards, also after an error or Ctrl+C, close it with everything it started:
+    the X server and the speech worker are in the same process group."""
+    with (Path(tempfile.gettempdir()) / f"albion_test_{os.getuid()}.lock").open("w") as lock, \
+            log.open("wb") as output:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # Wait for the game of another test
+        run = subprocess.Popen(cmd, env=env, cwd=work, stdin=subprocess.DEVNULL, stdout=output,
+                               stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            yield run
+        finally:
+            with contextlib.suppress(ProcessLookupError):  # Raised once nothing of the group is left
+                os.killpg(run.pid, signal.SIGTERM)
+                give_up = time.monotonic() + 10
+                while time.monotonic() < give_up:
+                    run.poll()
+                    os.killpg(run.pid, 0)
+                    time.sleep(0.05)
+                os.killpg(run.pid, signal.SIGKILL)
+            run.wait()
+
+
+def exit_on_sigterm() -> None:
+    """Without this, stopping the test with kill or timeout would leave the game running."""
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
 
 def copy_game(src: Path, dst: Path) -> None:
@@ -77,12 +109,13 @@ def boot(binary: Path, source: Path, work: Path, *args: str, starts: int = 1,
     frame = work / "frame.ppm"
     cmd = [str(binary), "--data-dir", str(game), "--headless", "--dump-frame", str(frame), *args]
     env = {**os.environ, "XDG_CONFIG_HOME": str(work / "config")}
-    try:
-        run = subprocess.run(cmd, env=env, cwd=work, timeout=TIMEOUT_S, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    except subprocess.TimeoutExpired:
-        return [f"still running after {TIMEOUT_S} s"]
-    output = run.stdout.decode("latin-1")
+    log = work / "log.txt"
+    with running_game(cmd, work, env, log) as run:
+        try:
+            run.wait(TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            return [f"still running after {TIMEOUT_S} s"]
+    output = log.read_text("latin-1")
 
     problems = []
     if run.returncode < 0:
@@ -90,8 +123,8 @@ def boot(binary: Path, source: Path, work: Path, *args: str, starts: int = 1,
     for line in output.splitlines():
         if re.search(r"error has occurred|could not be|does not exist|please start", line, re.I):
             problems.append(line.strip())
-    for log in game.rglob("ERROR.LOG"):
-        text = log.read_text("latin-1").strip()
+    for error_log in game.rglob("ERROR.LOG"):
+        text = error_log.read_text("latin-1").strip()
         if text:
             problems.append(f"ERROR.LOG: {text}")
     stops = output.count("[DIAG] Reached max_polls")
@@ -154,15 +187,13 @@ def main() -> int:
     for name, (start_map, x, y) in saves.items():
         boots[name] = (["--map", str(start_map), "--x", str(x), "--y", str(y), "--save-test",
                         "--max-polls", "6000"], 1)
+    exit_on_sigterm()
     binary = args.binary.resolve()
     ok = True
     with tempfile.TemporaryDirectory(prefix="albion_test_") as tmp:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            runs = {name: pool.submit(boot, binary, args.game, Path(tmp) / str(i), *flags, starts=starts,
-                                      saved_place=saves.get(name))
-                    for i, (name, (flags, starts)) in enumerate(boots.items())}
-            for name, run in runs.items():
-                ok &= report(name, run.result())
+        for i, (name, (flags, starts)) in enumerate(boots.items()):
+            ok &= report(name, boot(binary, args.game, Path(tmp) / str(i), *flags, starts=starts,
+                                    saved_place=saves.get(name)))
         dump = Path(tmp) / str(list(boots).index("3D map 110")) / "code.bin"
         ok &= report("no recompiled instruction was patched unnoticed",
                      find_unnoticed_patches(args.game, dump))

@@ -116,7 +116,7 @@ After changing anything in `tools/` or adding a `HOOK_*` address, run `./install
 python3 tests/boot_test.py /path/to/Albion
 ```
 
-This starts the built game without a window on temporary copies of your game folder. It checks the main menu, a 2D map, a 3D map, the restart after videos, and that the game did not patch any code the recompiler doesn't know about. It does not test Vulkan output, sound, or controllers.
+This starts the built game without a window on temporary copies of your game folder. It checks the main menu, a 2D map, a 3D map, the restart after videos, and that the game did not patch any code the recompiler doesn't know about. It does not test Vulkan output, sound, or controllers. Both tests here run one copy of the game at a time and close it when they end or are interrupted.
 
 ### 3D comparison
 

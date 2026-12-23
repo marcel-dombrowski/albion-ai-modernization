@@ -13,22 +13,20 @@ Our improvements are off: resolution, smoothing, widescreen, crosshair and so on
 
 With --out, the table and the least similar views are kept there: original, ours, difference.
 The game folder itself is never written to: every map runs on its own temporary copy.
+Only one copy of the game runs at a time, and none is left running when the test ends.
 """
 import argparse
 import csv
 import os
 import shutil
-import signal
 import struct
-import subprocess
 import sys
 import tempfile
 import time
 import zlib
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from boot_test import REPO, copy_game
+from boot_test import REPO, copy_game, exit_on_sigterm, running_game
 
 MAPS = [101, 102, 103, 104, 105, 106, 107, 109, 110, 122, 123, *range(144, 149), *range(150, 165),
         *range(168, 174), 190, 195, 196, 198, 235, 238, 242, 244, 245, 246, *range(250, 257),
@@ -60,26 +58,13 @@ def save_view(frames: Path, pose: int, path: Path) -> None:
 def run_game(cmd: list[str], work: Path, env: dict) -> tuple[int | None, str]:
     """Returns the exit code, None if there were no more views, and the last line of the log."""
     log = work / "log.txt"
-    with log.open("wb") as output:
-        run = subprocess.Popen(cmd, env=env, cwd=work, stdin=subprocess.DEVNULL, stdout=output,
-                               stderr=subprocess.STDOUT, start_new_session=True)
-        try:
-            frames, size, last_new = work / "frames.rgb", 0, time.monotonic()
-            while run.poll() is None and time.monotonic() - last_new < STALL_S:
-                if frames.exists() and frames.stat().st_size > size:
-                    size, last_new = frames.stat().st_size, time.monotonic()
-                time.sleep(0.2)
-        finally:
-            if run.poll() is None:
-                os.killpg(run.pid, signal.SIGTERM)  # The game and the X server started for it
-                try:
-                    run.wait(10)
-                except subprocess.TimeoutExpired:
-                    os.killpg(run.pid, signal.SIGKILL)
-                    run.wait()
-                code = None
-            else:
-                code = run.returncode
+    with running_game(cmd, work, env, log) as run:
+        frames, size, last_new = work / "frames.rgb", 0, time.monotonic()
+        while run.poll() is None and time.monotonic() - last_new < STALL_S:
+            if frames.exists() and frames.stat().st_size > size:
+                size, last_new = frames.stat().st_size, time.monotonic()
+            time.sleep(0.2)
+        code = run.poll()
     lines = log.read_text("latin-1").strip().splitlines()
     return code, lines[-1] if lines else ""
 
@@ -136,7 +121,6 @@ def main() -> int:
     parser.add_argument("--maps", type=int, nargs="+", default=MAPS)
     parser.add_argument("--out", type=Path, help="keep the results in this folder")
     parser.add_argument("--worst", type=int, default=2, help="pictures to keep per map")
-    parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--min-close", type=float, default=0.0, help="fail if a map's average is lower")
     args = parser.parse_args()
     if not (args.game / "MAIN.EXE").is_file():
@@ -148,23 +132,21 @@ def main() -> int:
 
     everything, failed = [], False
     print(" map  views   exact   close  lowest   error")
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        runs = {number: pool.submit(compare_map, args.binary.resolve(), args.game, number, args.out, args.worst)
-                for number in args.maps}
-        for number, run in runs.items():
-            views, problem = run.result()
-            if problem.startswith("Xload: Subfile"):  # Parts of the map are not in the game's own data
-                print(f"{number:4}  skip  {problem}", flush=True)
-                continue
-            if problem:
-                print(f"{number:4}  FAIL  {problem}", flush=True)
-                failed = True
-                continue
-            lowest = min(float(view["close"]) for view in views)
-            print(f"{number:4}  {len(views):5}  {mean(views, 'exact'):5.1f}%  {mean(views, 'close'):5.1f}%"
-                  f"  {lowest:5.1f}%  {mean(views, 'error'):6.2f}", flush=True)
-            failed |= mean(views, "close") < args.min_close
-            everything += views
+    exit_on_sigterm()
+    for number in args.maps:
+        views, problem = compare_map(args.binary.resolve(), args.game, number, args.out, args.worst)
+        if problem.startswith("Xload: Subfile"):  # Parts of the map are not in the game's own data
+            print(f"{number:4}  skip  {problem}", flush=True)
+            continue
+        if problem:
+            print(f"{number:4}  FAIL  {problem}", flush=True)
+            failed = True
+            continue
+        lowest = min(float(view["close"]) for view in views)
+        print(f"{number:4}  {len(views):5}  {mean(views, 'exact'):5.1f}%  {mean(views, 'close'):5.1f}%"
+              f"  {lowest:5.1f}%  {mean(views, 'error'):6.2f}", flush=True)
+        failed |= mean(views, "close") < args.min_close
+        everything += views
     if everything:
         print(f" all  {len(everything):5}  {mean(everything, 'exact'):5.1f}%  {mean(everything, 'close'):5.1f}%"
               f"  {min(float(view['close']) for view in everything):5.1f}%  {mean(everything, 'error'):6.2f}")
