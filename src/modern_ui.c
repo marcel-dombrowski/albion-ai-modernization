@@ -54,6 +54,7 @@ void config_load(VideoConfig *cfg) {
         else if (strcmp(key, "wide_3d") == 0)     cfg->wide_3d = (atoi(val) != 0);
         else if (strcmp(key, "bloom_2d") == 0)    cfg->bloom_2d = (atoi(val) != 0);
         else if (strcmp(key, "minimap_2d") == 0)  cfg->minimap_2d = (atoi(val) != 0);
+        else if (strcmp(key, "pointers_2d") == 0) cfg->pointers_2d = (atoi(val) != 0);
         else if (strcmp(key, "widescreen") == 0)  cfg->widescreen = (atoi(val) != 0);
         else if (strcmp(key, "comfort_3d") == 0)  cfg->comfort_3d = (atoi(val) != 0);
         else if (strcmp(key, "snap_turn_3d") == 0) cfg->snap_turn_3d = (atoi(val) != 0);
@@ -82,6 +83,7 @@ void config_save(const VideoConfig *cfg) {
     fprintf(fp, "wide_3d=%d\n", cfg->wide_3d ? 1 : 0);
     fprintf(fp, "bloom_2d=%d\n", cfg->bloom_2d ? 1 : 0);
     fprintf(fp, "minimap_2d=%d\n", cfg->minimap_2d ? 1 : 0);
+    fprintf(fp, "pointers_2d=%d\n", cfg->pointers_2d ? 1 : 0);
     fprintf(fp, "widescreen=%d\n", cfg->widescreen ? 1 : 0);
     fprintf(fp, "comfort_3d=%d\n", cfg->comfort_3d ? 1 : 0);
     fprintf(fp, "snap_turn_3d=%d\n", cfg->snap_turn_3d ? 1 : 0);
@@ -172,7 +174,7 @@ static bool     g_req_quickload = false;
 static uint32_t g_req_ms = 0;                   /* When the last of the two was asked for */
 static int      g_menu_tab = 0;                 /* 0 = Classic, 1 = Modern, 2 = TTS & Voices, 3 = More Cast */
 static int      g_hud_mx = -1, g_hud_my = -1;
-static uint16_t g_hover_triggers = 0;
+static HoverKind g_hover_kind = HOVER_NONE;
 static int      g_last_w = 480, g_last_h = 240;
 
 static const char *kCastPage1[5] = { "Narrator", "Tom", "Rainer", "Christine", "Drirr" };
@@ -235,15 +237,15 @@ void hud_get_mouse_pos(int *gx, int *gy) {
     if (gy) *gy = g_hud_my;
 }
 
-void hud_set_hover_triggers(uint16_t triggers) {
-    g_hover_triggers = triggers;
+void hud_set_hover(HoverKind kind) {
+    g_hover_kind = kind;
 }
 
 /* Menu layout geometry: aligned directly with Albion's original Options window (y=9..183) */
 static void get_menu_rect(int w, int h, int *x0, int *y0, int *bw, int *bh) {
     (void)h;
     *bw = 280;
-    *bh = 169; /* Room for MODERN_ROWS rows and the button */
+    *bh = 180; /* Room for MODERN_ROWS rows and the button */
     *x0 = (w - *bw) / 2;
     *y0 = 14;
 }
@@ -333,13 +335,18 @@ bool hud_handle_click(int gx, int gy, VideoConfig *cfg, SDL_Window *window) {
                 config_save(cfg);
                 hud_show_toast(cfg->minimap_2d ? "2D MINIMAP: ON" : "2D MINIMAP: OFF");
                 return true;
-            case 5: /* Fullscreen */
+            case 5: /* Special 2D mouse pointers */
+                cfg->pointers_2d = !cfg->pointers_2d;
+                config_save(cfg);
+                hud_show_toast(cfg->pointers_2d ? "2D SPECIAL POINTERS: ON" : "2D SPECIAL POINTERS: OFF");
+                return true;
+            case 6: /* Fullscreen */
                 cfg->fullscreen = !cfg->fullscreen;
                 if (window) SDL_SetWindowFullscreen(window, cfg->fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
                 config_save(cfg);
                 hud_show_toast(cfg->fullscreen ? "FULLSCREEN: ON" : "FULLSCREEN: OFF");
                 return true;
-            case 6: { /* Game Speed */
+            case 7: { /* Game Speed */
                 static const char *spnames[] = {"GAME SPEED: 1.0X", "GAME SPEED: 1.5X", "GAME SPEED: 2.0X"};
                 cfg->game_speed = (cfg->game_speed + 1) % 3;
                 dos_set_speed_mode(cfg->game_speed);
@@ -347,22 +354,22 @@ bool hud_handle_click(int gx, int gy, VideoConfig *cfg, SDL_Window *window) {
                 hud_show_toast(spnames[cfg->game_speed]);
                 return true;
             }
-            case 7: /* 3D Comfort Mode */
+            case 8: /* 3D Comfort Mode */
                 cfg->comfort_3d = !cfg->comfort_3d;
                 config_save(cfg);
                 hud_show_toast(cfg->comfort_3d ? "3D COMFORT MODE: ON" : "3D COMFORT MODE: OFF");
                 return true;
-            case 8: /* 3D Compass */
+            case 9: /* 3D Compass */
                 cfg->compass_3d = !cfg->compass_3d;
                 config_save(cfg);
                 hud_show_toast(cfg->compass_3d ? "3D COMPASS: ON" : "3D COMPASS: OFF");
                 return true;
-            case 9: /* 3D Free Mouselook */
+            case 10: /* 3D Free Mouselook */
                 cfg->mouselook_3d = !cfg->mouselook_3d;
                 SDL_SetRelativeMouseMode(cfg->mouselook_3d ? SDL_TRUE : SDL_FALSE);
                 hud_show_toast(cfg->mouselook_3d ? "3D MOUSELOOK: ON" : "3D MOUSELOOK: OFF");
                 return true;
-            case 10: { /* 3D Mouse Sensitivity */
+            case 11: { /* 3D Mouse Sensitivity */
                 static const char *msnames[] = {
                     "3D MOUSE SENS: 0.5X", "3D MOUSE SENS: 0.75X", "3D MOUSE SENS: 1.0X",
                     "3D MOUSE SENS: 1.5X", "3D MOUSE SENS: 2.0X"
@@ -372,7 +379,7 @@ bool hud_handle_click(int gx, int gy, VideoConfig *cfg, SDL_Window *window) {
                 hud_show_toast(msnames[cfg->mouse_sens]);
                 return true;
             }
-            case 11: { /* Autosave interval */
+            case 12: { /* Autosave interval */
                 if (cfg->autosave_mins == 0)      cfg->autosave_mins = 3;
                 else if (cfg->autosave_mins == 3) cfg->autosave_mins = 5;
                 else if (cfg->autosave_mins == 5) cfg->autosave_mins = 10;
@@ -569,6 +576,7 @@ void hud_render(uint32_t *argb, int w, int h, const VideoConfig *cfg, uint32_t n
                 "    3D VIEW",
                 "    2D BLOOM",
                 "    2D MINIMAP",
+                "    2D POINTERS",
                 "F11 FULLSCREEN",
                 "F1  GAME SPEED",
                 "F8  3D COMFORT",
@@ -583,6 +591,7 @@ void hud_render(uint32_t *argb, int w, int h, const VideoConfig *cfg, uint32_t n
                 cfg->wide_3d ? "WIDE" : "ORIGINAL",
                 cfg->bloom_2d ? "ON" : "OFF",
                 cfg->minimap_2d ? "ON" : "OFF",
+                cfg->pointers_2d ? "SPECIAL" : "NORMAL",
                 cfg->fullscreen ? "ON" : "OFF",
                 spnames[cfg->game_speed % 3],
                 cfg->comfort_3d ? "ON (VIGNETTE+DOT)" : "OFF",
@@ -670,20 +679,23 @@ void hud_render(uint32_t *argb, int w, int h, const VideoConfig *cfg, uint32_t n
     } else if (show_tabs && g_hud_mx >= 0 && g_hud_my >= 0 && g_hud_my < 16) {
         /* Keep cursor visible above the docked Options tab bar when hovering over tabs */
         draw_cursor(argb, w, h, g_hud_mx, g_hud_my);
-    } else if (!show_tabs && g_hover_triggers != 0u) {
-        /* Modern contextual hover interaction prompt pill (switches dynamically between Xbox & Mouse glyphs!) */
-        bool pad = gamepad_is_active();
+    } else if (!show_tabs && g_hover_kind != HOVER_NONE) {
+        /* Names what a right click does there, next to the special mouse pointer */
         const char *prompt = NULL;
-        if (g_hover_triggers == 1u)      prompt = pad ? "(A) TALK"            : "RMB: TALK";
-        else if (g_hover_triggers == 2u) prompt = pad ? "(A) TAKE / INTERACT" : "RMB: TAKE / INTERACT";
-        else if (g_hover_triggers == 3u) prompt = pad ? "(A) EXAMINE"         : "RMB: EXAMINE";
-        else if (g_hover_triggers == 4u) prompt = pad ? "(A) USE ITEM"        : "RMB: USE ITEM";
+        switch (g_hover_kind) {
+            case HOVER_NONE:   break;
+            case HOVER_TALK:   prompt = "RMB: TALK"; break;
+            case HOVER_TAKE:   prompt = "RMB: TAKE / INTERACT"; break;
+            case HOVER_LOOK:   prompt = "RMB: EXAMINE"; break;
+            case HOVER_ITEM:   prompt = "RMB: USE ITEM"; break;
+            case HOVER_LOCKED: prompt = "RMB: LOCKED"; break;
+        }
         if (prompt) {
             int pw = (int)strlen(prompt) * 6 + 12;
             int px = (w - pw) / 2;
-            int py = 5;
-            draw_box(argb, w, h, px, py, pw, 13, 0xFF10141C, 195, pad ? 0xFF56C84A : 0xFFD8B048);
-            draw_text(argb, w, h, px + 6, py + 3, prompt, pad ? 0xFFA8F4A0 : 0xFFFFF0B0);
+            int py = video_first_visible_row() + 5;
+            draw_box(argb, w, h, px, py, pw, 13, 0xFF10141C, 195, 0xFFD8B048);
+            draw_text(argb, w, h, px + 6, py + 3, prompt, 0xFFFFF0B0);
         }
     }
 

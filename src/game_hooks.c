@@ -9,6 +9,7 @@
 #include "dos.h"
 #include "game_hooks.h"
 #include "game_state.h"
+#include "hover2d.h"
 #include "map2d_view.h"
 #include "screen_layout.h"
 #include "modern_ui.h"
@@ -299,6 +300,8 @@ bool hooks_on_ip(CPU *c) {
         case HOOK_MODULE_INIT:            window3d_module_opens(c); break;
         case HOOK_FIGHT_START_ROUND: return on_fight_start_round(c);
         case HOOK_MAIN_LOOP:     return on_save_and_load(c, SDL_GetTicks());
+        case HOOK_UPDATE_POINTER:
+        case HOOK_SHOW_MOUSE_PTR: return hover2d_on_ip(c, ip);
         case HOOK_VIEW3D_DRAW:   view3d_pick_begin(c); return false;
         case HOOK_VIEW3D_DRAWN:  return view3d_pick_end(c) || compare_3d_on_ip(c);
         case HOOK_DUPLICATE_SYSTEM_TEXT: return on_duplicate_system_text(c);

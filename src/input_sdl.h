@@ -12,6 +12,9 @@ void input_reset(void);
 /* Middle mouse button held to look around in 3D */
 bool input_is_mmb_mouselook(void);
 
+/* As the game sees it, so also when a controller presses it */
+bool input_left_button_held(void);
+
 /* Keyboard controller ports 0x60 and 0x64 */
 uint8_t kbd_last_scancode(void);
 bool    kbd_has_key(void);

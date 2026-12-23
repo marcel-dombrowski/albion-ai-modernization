@@ -68,6 +68,10 @@ void input_reset(void) {
     g_strafe_a_held = g_strafe_d_held = false;
 }
 
+bool input_left_button_held(void) {
+    return (g_mouse_buttons & 1u) != 0u;
+}
+
 bool input_is_mmb_mouselook(void) { return g_mmb_mouselook; }
 
 /* ---- DOS services ---- */

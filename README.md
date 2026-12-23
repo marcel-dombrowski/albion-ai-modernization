@@ -28,6 +28,8 @@ A native 64-bit Linux port and modernization of Blue Byte's 1995 RPG **Albion (v
 - **Offline Multi-Voice Neural TTS (Kokoro-82M)**:
   - Speaks in-game dialogue (cutscenes, map events, NPC conversations, and narrator text) with automatic music/SFX ducking and instant click-to-skip cancellation.
   - Distinct voices assigned by character, gender, and race—customizable in-game (**Options → `TTS` / `VOICES`**) or via `~/.config/albion-linux/voices.ini`.
+- **Special mouse pointers on the 2D maps**:
+  - The walking arrow turns into a speech bubble, a hand, a magnifying glass or a gold key when the mouse rests on something that a right click can talk to, take or use, examine or unlock, with a label that names it. Can be switched off in **Options → `MODERN` → `2D POINTERS`**.
 - **Integrated Options Menu & Modern QOL**:
   - Modern settings and TTS voice picker integrated directly as tabs (`CLASSIC` | `MODERN` | `TTS` | `VOICES`) inside Albion's real Options window.
   - **Quicksave (`F5`)**, **Quickload (`F9` / `Shift+F5`)**, **Periodic Autosave**, persistent config (`~/.config/albion-linux/config.ini`), instant screenshots (`PrintScreen` / `Ctrl+P`), unrestricted mouse movement, and clean `Alt+F4` / `Ctrl+Q` exit.
@@ -99,6 +101,7 @@ After changing anything in `tools/` or adding a `HOOK_*` address, run `./install
 | `src/cpu.*`, `src/dos.*`, `src/iso9660.*` | CPU helpers and interpreter, DOS services, CD image |
 | `src/vga.*` | Video memory, palette, and VGA/VESA registers as the game sees them |
 | `src/albion_addrs.h` | Names for the game's variables, functions, and hook addresses |
+| `src/hover2d.*` | Special mouse pointers over people and things on the 2D maps |
 | `src/game_hooks.*` | Changes to the game's behaviour at fixed code addresses (saves, options, widescreen, original bugs) |
 | `src/game_state.*` | What the game is doing right now, and the 3D camera |
 | `src/input_sdl.*`, `src/gamepad_sdl.*` | Keyboard, mouse, hotkeys, and controller |

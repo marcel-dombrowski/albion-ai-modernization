@@ -51,6 +51,7 @@ typedef struct VideoConfig {
     bool wide_3d;       /* Wide field of view in the native-resolution 3D view (default) vs the original's */
     bool bloom_2d;      /* Subtle atmospheric bloom/glow on 2D maps (default: on) */
     bool minimap_2d;    /* Translucent corner minimap overlay on 2D maps (default: off) */
+    bool pointers_2d;   /* Special mouse pointers over people and things on 2D maps (default: on) */
     bool widescreen;    /* true 16:9 (480x240, 30 tiles wide) vs classic 4:3 (360x240, 23 tiles) */
     bool comfort_3d;    /* 3D motion-sickness comfort mode (dynamic vignette, fixation dot, horizon lock) */
     bool snap_turn_3d;  /* 3D discrete 30-degree snap-turning (F7 toggle) */

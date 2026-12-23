@@ -36,6 +36,7 @@ add_executable(albion-linux
     src/iso9660.c
     src/game_hooks.c
     src/map2d_view.c
+    src/hover2d.c
     src/screen_layout.c
     src/game_state.c
     src/vga.c

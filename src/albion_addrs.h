@@ -50,6 +50,13 @@
 #define G_MOUSE_MAX_Y                 0x00383618u
 #define G_MOUSE_MIN_X                 0x0038361Cu
 #define G_MOUSE_MAX_X                 0x00383620u
+#define G_POINTER_STACK_INDEX         0x0033EEDCu  /* The game's stack of pointers; the top one is shown */
+#define G_POINTER_STACK               0x0037966Cu  /* u32 each, to 12-byte definitions: hot spot, size, pixels */
+#define G_POINTER_GTOS                0x0037968Cu  /* Two graphics that the shown pointer is built in by turns */
+#define G_POINTER_GTO_TOGGLE          0x0037D0CEu  /* Which one is shown now */
+#define POINTER_GTO_SIZE              0x400u
+#define POINTER_WALK_FIRST            0x00337C38u  /* Definitions of the walking arrows of the 2D maps */
+#define POINTER_WALK_LAST             0x00337C98u
 #define G_MOUSE_HIDDEN                0x0038369Au  /* Hide counter; the cursor is drawn when it is 0 */
 
 /* Mouse areas */
@@ -81,9 +88,30 @@
 #define G_MAP2D_VIEW_W                0x0034A446u  /* Size of the 2D map view in pixels */
 #define G_MAP2D_VIEW_H                0x0034A448u
 #define G_MAP2D_MAP_TILES_W           0x0034799Au  /* Width of the whole map in tiles */
+#define G_MAP2D_MAP_TILES_H           0x00347994u
 #define G_MAP2D_VIEW_ROWS             0x0034A444u  /* Tile rows needed for it: (height + 31) / 16 */
 #define G_MAP2D_SURFACE               0x0034A334u  /* The scroll buffer that the 2D map is drawn into */
 #define G_MAP2D_SCRIPT_CAMERA         0x00334D3Cu  /* Not 0 while a script moves the 2D view */
+#define G_MAP_CHAINS_OFFSET           0x00347548u  /* From the start of the loaded map data: first event of each chain, u16 */
+#define MAP2D_CHAINS                  250u
+#define G_MAP_EVENTS_OFFSET           0x0034796Cu
+#define G_MAP_ZONES_OFFSET            0x00347970u
+#define G_CHEST_OPEN_BITS             0x003594BAu  /* One bit per chest and door number: unlocked */
+#define G_DOOR_OPEN_BITS              0x00359537u
+#define G_CHAIN_OFF_BITS              0x00353E1Au  /* One bit per chain, MAP2D_CHAINS for each map: switched off */
+#define G_VNPCS_ACTIVE                0x00334BD4u
+#define G_VNPC_TYPE                   0x00359C5Cu  /* Live NPC records, 128 bytes each */
+#define G_VNPC_TRIGGERS               0x00359C69u
+#define G_VNPC_EVENT                  0x00359C6Bu
+#define G_VNPC_NUMBER                 0x00359C6Fu  /* 0 = unused record */
+#define G_VNPC_X                      0x00359C82u
+#define G_VNPC_Y                      0x00359C84u
+#define G_VNPC_PICTURE                0x00359C8Au
+#define G_VNPC_FRAME                  0x00359C8Eu
+#define G_VNPC_LEFT                   0x00359CAAu  /* i32 where it is drawn, in pixels of the map */
+#define G_VNPC_BOTTOM                 0x00359CAEu
+#define G_VNPC_WIDTH                  0x00359CB2u
+#define G_VNPC_HEIGHT                 0x00359CB4u
 
 /* Dialogue */
 #define G_IN_DIALOGUE                 0x0035E5BEu
@@ -162,6 +190,8 @@
 /* Hooks: Game flow */
 #define HOOK_GAME_START               0x00210D74u  /* New game / load dispatcher */
 #define HOOK_MAIN_LOOP                0x00210DE5u  /* In the outer game loop, a safe point to call into the game */
+#define HOOK_UPDATE_POINTER           0x00275E9Fu  /* First call in every round of every loop, those of windows too */
+#define HOOK_SHOW_MOUSE_PTR           0x0028A6F0u  /* EAX = GTO */
 #define HOOK_DUPLICATE_SYSTEM_TEXT    0x00243E9Du  /* Parsing SYSTEXTS, number already used. [EBP-0xC] = number */
 #define HOOK_INIT_SCREEN_LAYOUT       0x002112DCu
 #define HOOK_MODULE_INIT              0x00275687u  /* EAX = entry just pushed on the module stack */

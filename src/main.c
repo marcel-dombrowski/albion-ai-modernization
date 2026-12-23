@@ -160,6 +160,7 @@ int main(int argc, char **argv) {
         .wide_3d = true,
         .bloom_2d = true,
         .minimap_2d = false,
+        .pointers_2d = true,
         .widescreen = true,
         .comfort_3d = true,
         .snap_turn_3d = false,
