@@ -189,6 +189,19 @@ fi
 
 if [[ "$SETUP_DESKTOP" == "yes" ]]; then
     mkdir -p "$HOME/.local/share/applications"
+
+    # Use the full-colour 256x256 icon from the user's own game copy (GOG ships one)
+    ICON_NAME="applications-games"
+    ICON_DIR="$HOME/.local/share/icons/hicolor/256x256/apps"
+    for ico in "$ALBION_DIR"/goggame-*.ico "$ALBION_DIR"/../goggame-*.ico; do
+        [[ -f "$ico" ]] || continue
+        mkdir -p "$ICON_DIR"
+        if python3 "$SCRIPT_DIR/tools/extract_icon.py" "$ico" "$ICON_DIR/albion-linux.png"; then
+            ICON_NAME="albion-linux"
+            break
+        fi
+    done
+
     cat > "$HOME/.local/share/applications/albion-linux.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -196,8 +209,10 @@ Name=Albion (Native Linux)
 Comment=Blue Byte's Albion (1995) - Native Linux Port with Widescreen, CRT, 3D FPS & Neural TTS
 Exec=$SCRIPT_DIR/build/albion-linux --fullscreen
 Path=$ALBION_DIR
+Icon=$ICON_NAME
 Terminal=false
 Categories=Game;RolePlaying;
+StartupWMClass=albion-linux
 EOF
     echo "Created desktop launcher: $HOME/.local/share/applications/albion-linux.desktop"
 fi
